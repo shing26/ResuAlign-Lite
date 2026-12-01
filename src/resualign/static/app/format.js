@@ -4146,9 +4146,9 @@ export function llmNodeFormHtml(node) {
 /** 设置页「简单/专家」模式切换（新手体验：默认简单，专家需显式切换）。 */
 export function settingsModeSwitchHtml(mode) {
   const isSimple = mode !== "expert";
-  return `<div class="settings-mode-switch" data-settings-mode-switch role="group" aria-label="设置模式">
-      <button type="button" class="settings-mode-switch__btn${isSimple ? " is-active" : ""}" data-action="settings-mode-simple" aria-pressed="${isSimple}">简单</button>
-      <button type="button" class="settings-mode-switch__btn${isSimple ? "" : " is-active"}" data-action="settings-mode-expert" aria-pressed="${!isSimple}">专家</button>
+  return `<div class="settings-mode-switch" data-settings-mode-switch role="group" aria-label="配置层级">
+      <button type="button" class="settings-mode-switch__btn${isSimple ? " is-active" : ""}" data-action="settings-mode-simple" aria-pressed="${isSimple}">常用</button>
+      <button type="button" class="settings-mode-switch__btn${isSimple ? "" : " is-active"}" data-action="settings-mode-expert" aria-pressed="${!isSimple}">维护者</button>
     </div>`;
 }
 

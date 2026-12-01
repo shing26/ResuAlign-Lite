@@ -16,7 +16,16 @@ colorama.init()
 
 def _parse_args(argv=None):
     p = argparse.ArgumentParser(
-        description="ResuAlign - Resume alignment and diagnosis tool"
+        description=(
+            "ResuAlign-Lite · 本地简历对齐工具：模型只提议，确定性门禁逐条裁决。"
+        ),
+        epilog=(
+            "示例：python -m resualign.cli resume.txt --jd-file jd.txt --quiet\n"
+            "网页工作台（http://127.0.0.1:8000）可用 Ctrl+K 零模型快速看缺口；\n"
+            "离线门禁回归：PYTHONPATH=src python benchmarks/run_benchmark.py --offline。"
+            "构造用例的通过数只说明门禁规则，不代表真实模型可用率。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("resume", type=Path, nargs="?", help="Path to resume file (PDF/DOCX/txt)")
     jd_group = p.add_mutually_exclusive_group()
