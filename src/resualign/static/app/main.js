@@ -196,12 +196,12 @@ const ROUTE_LABELS = {
 
 /* v3 shell: 顶栏标题/副标题随路由联动。 */
 const PAGE_META = {
-  dashboard: ["驾驶舱", "主简历与岗位对齐态势"],
+  dashboard: ["驾驶舱", "从粘贴 JD 到定稿投递的进度总览"],
   review: ["投递复盘", "每周投递节奏、停滞预警与归因对比"],
-  workspace: ["对齐工作台", "岗位上下文、Diff 画布与 JD/Live Sheet 辅助舱"],
-  jobs: ["职位", "职位大厅 · 投递看板 · 同一份岗位数据"],
-  resume: ["简历中心", "Markdown 双态编辑、ATS 健康度与版本时间线"],
-    settings: ["系统设置", "LLM 节点、自动化规则与本地摄入 Token"],
+  workspace: ["对齐工作台", "看岗位、审改写建议、保存定稿"],
+  jobs: ["职位", "粘贴 JD、筛选岗位与记录投递"],
+  resume: ["简历中心", "管理简历版本与体检结果"],
+  settings: ["系统设置", "连接 AI 助手；其余选项按需展开"],
 };
 
 function parseHash() {
@@ -460,7 +460,7 @@ async function render() {
       <div class="view-error__body">
         <h2>这个页面没能加载</h2>
         <p>${esc(reason)}</p>
-        ${requestId ? `<p class="view-error__meta">请求 ID：<code>${esc(requestId)}</code>（排查日志时使用）</p>` : ""}
+        ${requestId ? `<details class="view-error__meta raw-jd"><summary class="btn btn-ghost btn-sm">展开：排查信息（请求 ID）· ${esc(requestId.slice(0, 8))}…</summary><p class="small muted">请求 ID：<code>${esc(requestId)}</code>（排查日志时使用）</p></details>` : ""}
         <div class="row">
           <button class="btn btn-primary btn-sm" type="button" data-action="reload">重试</button>
           <a class="btn btn-ghost btn-sm" href="#/dashboard">返回驾驶舱</a>
@@ -623,7 +623,7 @@ const JOB_IMPORT_FORM_HTML = `
         <span class="small muted" data-import-status></span></div>
       <div data-import-detail></div>
       <h3>岗位表自动同步</h3>
-      <div class="field wide"><label>岗位表 CSV 路径（WorkBuddy 每日追加的那张表）</label>
+      <div class="field wide"><label>岗位表 CSV 路径（每天追加的那张表）</label>
         <input type="text" name="job_table_path" placeholder="C:\\Users\\...\\job-radar\\岗位总表.csv"></div>
       <div class="field wide"><label>JD 文件夹（可选：表里只写 JD 文件名时，从这里读取正文）</label>
         <input type="text" name="job_table_jd_dir" placeholder="C:\\Users\\...\\job-radar\\JD库"></div>
@@ -873,6 +873,7 @@ function settingsMoreListHtml(settingsLoadFailed) {
       </div>`;
   return `
     <div class="settings-more" data-settings-more>
+      <p class="small muted">维护者工具：默认收起，只有需要时才展开；不改变求职流程。</p>
       ${row("automation", "自动化规则", rulesText, "查看自动化规则")}
       ${row("local-ingest", "本地摄入 Token", tokenText, "查看本地摄入 Token")}
       ${row("role-bindings", "节点分工", bindingsText, "查看节点分工")}
@@ -992,7 +993,7 @@ async function renderSettingsView(app) {
     <div class="view view-scroll settings-view">
       <div class="settings-head">
         <div>
-          <p>连接 AI 助手、配置节点与自动化规则${settingsMode === "expert" ? "（专家模式）" : ""}</p>
+          <p>连接 AI 助手即可开始对齐${settingsMode === "expert" ? " · 维护者工具（按需展开）" : " · 其余选项按需展开"}</p>
         </div>
         <div class="settings-head-actions">
           <span class="status-line" data-settings-status-line>${settingsStatusLineHtml()}</span>
