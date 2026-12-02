@@ -509,7 +509,7 @@ function shellHtml() {
               <button type="button" data-action="batch-align-pending" data-batch-align>批量对齐</button>
             </div>
           </details>
-          <details class="jh-menu">
+          <details class="jh-menu" data-jobs-data-menu>
             <summary class="jh-menu__summary" aria-label="数据">
               <span class="jh-menu__label">数据</span>
               <span class="jh-menu__chevron">${icon("chevron-down", 16)}</span>
@@ -523,6 +523,12 @@ function shellHtml() {
           </details>
           <button class="btn btn-primary jh-add" type="button" data-action="show-add-job">
             ${icon("plus", 16)} 添加岗位
+          </button>
+          <!-- 窄屏顶栏命令条被 .jh-view 规则隐藏（styles.css），页内筛选
+              只能筛已有岗位、不能粘贴新增。这里保留一个常态可见的万能输入
+              入口，窄屏用户仍能「粘贴 JD → 进入对齐工作台」。 -->
+          <button class="btn btn-outline jh-paste" type="button" data-action="open-command-panel" aria-label="粘贴 JD 并进入对齐工作台">
+            ${icon("file-text", 16)} 粘贴 JD
           </button>
         </div>
       </div>

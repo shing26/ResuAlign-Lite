@@ -12326,8 +12326,10 @@ select,
 }
 
 @media (max-width: 640px) {
-  /* 只在职位页隐藏顶栏命令条：页内搜索是唯一入口，两根搜索并排只会让
-     首屏更挤。其它页面没有替代入口，命令条必须保留。 */
+  /* 只在职位页隐藏顶栏命令条：页内已有常态入口「粘贴 JD」（job-hall.js
+     的 .jh-paste 按钮打开同一个万能输入面板），两根搜索并排只会让首屏更挤。
+     页内筛选只能筛已有岗位、不能新增，所以不能靠 [data-jh-search] 兜底。
+     其它页面没有替代入口，命令条必须保留。 */
   body:has(.jh-view) .topbar .command-bar {
     display: none;
   }
@@ -14665,6 +14667,12 @@ select,
     .jh-add {
       order: 3;
       margin-left: auto;
+    }
+
+    /* 页内「粘贴 JD」跟在上面的主 CTA 之后，避免窄屏把它排在
+       「添加岗位」前面、把主按钮挤到第二行。 */
+    .jh-paste {
+      order: 4;
     }
 
     .jh-head__meta {

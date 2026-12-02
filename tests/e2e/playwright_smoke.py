@@ -343,6 +343,7 @@ def run_key_path(
     base: str,
     prefix: str,
     created: dict,
+    command_entry: str = "[data-command-trigger]",
 ) -> None:
     resume_title = f"{prefix} Master Resume"
     resume_content = (
@@ -393,9 +394,13 @@ def run_key_path(
     created["resume_ids"].append(resume_id)
 
     # Universal input: paste JD text, confirm, land in the Optimizer.
+    # Narrow viewports hide the topbar command bar on the jobs view
+    # (styles.css .jh-view rule); the page header keeps an always-visible
+    # 「粘贴 JD」entry that opens the same command palette, so mobile uses it
+    # instead of the intentionally hidden topbar trigger.
     page.goto(f"{base}/#/jobs", wait_until="domcontentloaded")
-    page.wait_for_selector("[data-command-trigger]")
-    page.click("[data-command-trigger]")
+    page.wait_for_selector(command_entry)
+    page.click(command_entry)
     page.wait_for_selector("[data-command-palette]:not([hidden])")
     page.fill(
         "[data-command-input]",
@@ -630,7 +635,15 @@ def main() -> None:
                     accept_downloads=True,
                 )
                 run_key_path(
-                    mobile, errors, base, "Mobile", created
+                    mobile,
+                    errors,
+                    base,
+                    "Mobile",
+                    created,
+                    command_entry=(
+                        '.jh-pagehead__actions '
+                        '[data-action="open-command-panel"]'
+                    ),
                 )
                 mobile.close()
             finally:
