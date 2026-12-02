@@ -308,13 +308,31 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
    * 卡片里，窄屏要滚过整个头部才看得到。所以终态失败且有被拦截建议时，底栏换一个
    * 零成本的主 CTA：「查看被拦截建议（N）」；「重新运行对齐」从主位降为次按钮
    * （重试是花钱动作，不该是满屏红字下唯一且最显眼的入口）。
-   * 判定条件必须与 format.js::diffList 渲染 [data-wb-blocked] 的条件完全一致
-   * （终态 failed/canceled + 无可用建议 + 有 invalid_diffs），否则 CTA 会指向一个
-   * 不存在的折叠卡。 */
+   * 判定条件：终态 failed/canceled + 无可用建议 + 有 invalid_diffs。diffList
+   * 现在成败两态都会渲染 [data-wb-blocked]（契约 A2 要求如实常显），所以
+   * CTA 的落点始终存在；这里只决定窄屏失败态要不要把主 CTA 换成它。 */
   const blockedPanelRendered =
     ["failed", "canceled"].includes(alignment.status) &&
     !diffs.length &&
     invalidCount > 0;
+  /* 契约 A2：阶段进度要在主视图可见（queued/running/succeeded/failed 与阶段名）。
+   * 右栏管线在窄屏「结果」页会被隐藏，所以主区也放一条状态行；样式复用既有
+   * .status-line / .dot，不新增 CSS 规则块。 */
+  const runStatusKey = alignment.status || "idle";
+  const runStatusLabel = STAGE_LABELS[runStatusKey] || runStatusKey || "待开始";
+  const runStageLabel =
+    alignment.stage && alignment.stage !== alignment.status
+      ? STAGE_LABELS[alignment.stage] || alignment.stage
+      : "";
+  /* 终态快照里 stage="done" 与 status="succeeded" 文案相同，别重复。 */
+  const runStageVisible = runStageLabel && runStageLabel !== runStatusLabel;
+  const runStatusDot = alignmentFailed
+    ? "dot-muted"
+    : alignmentRunning
+      ? "dot-warn"
+      : alignment.status === "succeeded"
+        ? "dot-success"
+        : "dot-neutral";
   /* W6（2026-10-23，审计 W6）：右栏第三个 tab 原来叫「面试记录」，但 pane 由
    * mountLiveSheet 填充，内容一直是「定稿 Live Sheet · 实时同步」——想找定稿的人
    * 不会点「面试记录」，想找面经的人点开看到的是简历。标签正名为「定稿预览」，
@@ -370,32 +388,12 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
               ${viewMode === "diff" && alignment.diffs && alignment.diffs.length ? `<button class="btn btn-ghost btn-sm" type="button" data-action="toggle-live-compare">对比视图</button>` : ""}
             </div>
           </div>
-          ${(() => {
-            /* 契约 A2：阶段进度要在主视图可见（queued/running/succeeded/failed
-             * 与阶段名）。右栏管线在窄屏「结果」页会被隐藏，所以主区也放一条
-             * 状态行；样式复用既有 .status-line / .dot，不新增 CSS 规则块。 */
-            const statusKey = alignment.status || "idle";
-            const statusLabel = STAGE_LABELS[statusKey] || statusKey || "待开始";
-            const stageLabel =
-              alignment.stage && alignment.stage !== alignment.status
-                ? STAGE_LABELS[alignment.stage] || alignment.stage
-                : "";
-            /* 终态快照里 stage="done" 与 status="succeeded" 文案相同，别重复。 */
-            const showStage = stageLabel && stageLabel !== statusLabel;
-            const dotClass = alignmentFailed
-              ? "dot-muted"
-              : alignmentRunning
-                ? "dot-warn"
-                : alignment.status === "succeeded"
-                  ? "dot-success"
-                  : "dot-neutral";
-            return `<div class="status-line" data-align-run-status data-align-run-state="${esc(statusKey)}">
-              <span class="dot ${dotClass}" aria-hidden="true"></span>
-              <span>任务状态：${esc(statusLabel)}</span>
-              ${showStage ? `<span>· 阶段：${esc(stageLabel)}</span>` : ""}
-              ${invalidCount ? `<span>· ${esc(invalidCount)} 条被门禁拦截</span>` : ""}
-            </div>`;
-          })()}
+          <div class="status-line" data-align-run-status data-align-run-state="${esc(runStatusKey)}">
+            <span class="dot ${runStatusDot}" aria-hidden="true"></span>
+            <span>任务状态：${esc(runStatusLabel)}</span>
+            ${runStageVisible ? `<span>· 阶段：${esc(runStageLabel)}</span>` : ""}
+            ${invalidCount ? `<span>· ${esc(invalidCount)} 条被门禁拦截</span>` : ""}
+          </div>
           <div class="align-summary">
             <div><span class="summary-score">${matchScore == null ? "—" : esc(matchScore)}</span><span class="summary-unit">/ 100</span></div>
             ${alignmentFailed
