@@ -38,7 +38,7 @@
 | JS 内联 style 属性 / 写入 / 颜色字面量 | 0 / 0 / 0 | 0 / 0 / 0 | 0 |
 
 （当前值 = 本次改动后运行 `node scripts/css_audit.mjs` 的结果；本次只新增了
-job-hall 页头一个按钮、其 640 档 `order` 规则与一段规则注释，字节数比修复前
+job-hall 页头一个按钮、其 900 档 `order` 规则与一段规则注释，字节数比修复前
 347303 多 379。）
 
 ## 3. (a) 这 2000+ 行 CSS 对应哪些真实功能
@@ -66,7 +66,8 @@ job-hall 页头一个按钮、其 640 档 `order` 规则与一段规则注释，
 - `#/jobs` 是唯一保留的职位路由（ADR-0069 决策 1），`#/job-hall` 只做重定向；
   `kanban.js` 的旧渲染器已退场（决策 8）。删掉 `.jh-*` 样式等于把职位页的
   布局、筛选、列表/看板、详情抽屉和空态一起删掉。
-- 这些选择器与 `job-hall.js` / `job-hall-model.js` 的模板一一对应，不是死代码：
+- 这些选择器与 `job-hall.js` 的模板一一对应，不是死代码：`.jh-*` DOM 全部由
+  `job-hall.js` 渲染，`job-hall-model.js` 只提供数据与投影（其中 `jh-` 出现 0 次）：
   `node scripts/css_audit.mjs` 的零引用 token 仍为 0，JS 内联 style 写入仍为 0。
 - 前端有 657 个 node:test 用例如实断言这些结构与样式规则存在
   （`tests/frontend/job-hall.test.mjs`、`alignment-gap.test.mjs`、
@@ -85,7 +86,7 @@ job-hall 页头一个按钮、其 640 档 `order` 规则与一段规则注释，
    `.jh-*`，其中同一选择器被追加 3–4 次的有 `.jh-workspace`（×4）、
    `.jh-detail`（×4）、`.jh-pagehead__actions`（×4）、`.jh-add`（×3）、
    `.jh-head__row`（×3）等；不少是后一个块只覆盖前一个块的一两个声明。
-2. **两级新断点**：`@media (max-width: 1400px)` ×2 与
+2. **两级新断点**：`@media (max-width: 1400px)` ×1 与
    `@media (max-width: 1200px)` ×2 各自成块，同一收窄意图分散在两个媒体块里，
    增加了规则块数与后续维护面。
 3. **`eee865a` / `6b5c24f` 的追加**：+158 与 +156 行中有一部分是对前述规则的
