@@ -911,9 +911,13 @@ export function workbenchProgressPipelineHtml(session) {
     : [];
   const missingGaps = (gap.gap_report && gap.gap_report.missing_keywords) || [];
   const diffs = alignment.diffs || [];
-  const invalidCount = Array.isArray(alignment.invalid_diffs)
-    ? alignment.invalid_diffs.length
-    : 0;
+  /* invalid_diffs 混装门禁拦截项与 Phase A2 的 no-op，统计口径要分开：
+   * no-op 不是「被门禁拦截」。 */
+  const invalidDiffs = Array.isArray(alignment.invalid_diffs)
+    ? alignment.invalid_diffs
+    : [];
+  const noopCount = invalidDiffs.filter((diff) => isNoopDiff(diff)).length;
+  const blockedCount = invalidDiffs.length - noopCount;
 
   const alignmentRunning = ["queued", "running"].includes(alignment.status);
   /* B4（2026-09-06 走查 #81）：失败必须有终态——「未开始/未完成：原因」，
@@ -949,9 +953,11 @@ export function workbenchProgressPipelineHtml(session) {
       : alignmentFailed
         ? noSafeRewrite
           ? `无安全改写：${alignmentNote}`
-          : invalidCount
-            ? `任务失败 · ${invalidCount} 条建议被门禁拦截`
-            : "任务失败 · 见上方失败横幅"
+          : blockedCount
+            ? `任务失败 · ${blockedCount} 条建议被门禁拦截`
+            : noopCount
+              ? `任务失败 · ${noopCount} 条原文未改动`
+              : "任务失败 · 见上方失败横幅"
         : jdNote
           ? `分析未完成：${jdNote}`
           : gapNote
@@ -1124,6 +1130,19 @@ function provenanceBadgeIcon(stateKey) {
   return icon("triangle-alert", 12, "provenance-icon");
 }
 
+/* 与后端 api/services/alignment_rules.py::is_noop_diff 同口径：
+ * modify/remove 且 original 与 proposed 去首尾空白后相同（且非空）。
+ * Phase A2 把这类条目折进 invalid_diffs，但它们的 provenance_state 多为
+ * verified——不能当作「零幻觉门禁拦截」展示，也没有可采纳的内容。 */
+export function isNoopDiff(diff) {
+  if (!diff) return false;
+  const type = diff.type;
+  if (type !== "modify" && type !== "remove") return false;
+  const original = String(diff.original || "").trim();
+  const proposed = String(diff.proposed || "").trim();
+  return Boolean(original) && original === proposed;
+}
+
 export function diffCard(diff, index, jobId) {
   const diffId = diff.diff_id || `diff-${index}`;
   const type = diff.type || "modify";
@@ -1142,10 +1161,14 @@ export function diffCard(diff, index, jobId) {
   const noProvenance = !String(provenance || "").trim();
   const originalText = diff.original || "";
   const proposedText = diff.proposed || "";
+  /* no-op（原文 == 建议）由后端 Phase A2 折进 invalid_diffs，但它不是
+   * 「零幻觉门禁拦截」，也没有可采纳的内容：单独成组、不给采纳按钮。 */
+  const noop = isNoopDiff(diff);
   const invalid =
-    stateKey === "missing" ||
-    stateKey === "fabricated" ||
-    (type === "add" && noProvenance && stateKey !== "verified");
+    !noop &&
+    (stateKey === "missing" ||
+      stateKey === "fabricated" ||
+      (type === "add" && noProvenance && stateKey !== "verified"));
   const retryable = invalid && Boolean(String(originalText || "").trim());
   const invalidWarning = invalid
     ? retryable
@@ -1160,7 +1183,9 @@ export function diffCard(diff, index, jobId) {
   const reasonText = invalid
     ? String(diff.reason || "").split("；真实性评估判定")[0].trim()
     : String(diff.reason || "");
-  const typeLabel = { modify: "改写", add: "新增", remove: "删除" }[type] || "改写";
+  const typeLabel = noop
+    ? "无需改写"
+    : { modify: "改写", add: "新增", remove: "删除" }[type] || "改写";
   /* W7（2026-10-23，审计 W7）：invalid 卡内部原来并列 4 条「来源/真实性」信号
    *（类型徽标 + 置信度徽标 + provenance 徽标 + reason + warning），读不出这条
    * 到底怎么了。置信度徽标已按 #83 对 invalid 隐藏；这里再把 reason 与 warning
@@ -1176,6 +1201,12 @@ export function diffCard(diff, index, jobId) {
       ]
         .filter(Boolean)
         .join(" ")
+    : "";
+  /* no-op 卡片：说明它为什么在这里（原文和建议一致），不给可采纳暗示。 */
+  const noopSummary = noop
+    ? [reasonText, "原文与建议完全一致，没有可采纳的改动，因此不会进入定稿。"]
+        .filter(Boolean)
+        .join("；")
     : "";
   /* #17: modify diffs get character-level marks inside the card's 原文/优化
    * blocks (diff-char-del on the original side, diff-char-ins on the
@@ -1193,9 +1224,9 @@ export function diffCard(diff, index, jobId) {
     <article class="diff-card ${invalid ? "diff-card--invalid" : ""}" data-diff-id="${esc(diffId)}" data-diff-index="${index}">
       <div class="diff-card__head">
         <div class="diff-card__type">
-          <span class="badge ${invalid ? "badge-amber" : "badge-blue"}">${esc(typeLabel)}</span>
+          <span class="badge ${invalid ? "badge-amber" : noop ? "badge-gray" : "badge-blue"}">${esc(typeLabel)}</span>
           ${diffSectionBadge(diff)}
-          ${!invalid && diff.confidence && CONFIDENCE_LABELS[diff.confidence]
+          ${!invalid && !noop && diff.confidence && CONFIDENCE_LABELS[diff.confidence]
             ? `<span class="badge ${CONFIDENCE_BADGE_CLASS[diff.confidence]}" data-confidence-badge="${esc(diff.confidence)}">${CONFIDENCE_LABELS[diff.confidence]}</span>`
             : ""}
         </div>
@@ -1213,15 +1244,19 @@ export function diffCard(diff, index, jobId) {
       </div>
       ${invalid
         ? `<div class="diff-card__warning" role="alert" data-diff-invalid-summary>${esc(invalidSummary)}</div>`
-        : reasonText
-          ? `<div class="diff-card__reason" data-diff-reason>${esc(reasonText)}</div>`
-          : ""}
+        : noop
+          ? `<div class="diff-card__reason" role="status" data-diff-noop-summary>${esc(noopSummary)}</div>`
+          : reasonText
+            ? `<div class="diff-card__reason" data-diff-reason>${esc(reasonText)}</div>`
+            : ""}
       ${provenance ? `<div class="provenance-quote" data-provenance-quote><span class="small muted">原文依据（摘录）</span>${esc(provenance)}</div>` : ""}
       <div class="diff-card__actions" data-diff-actions>
-        ${invalid ? "" : `<button class="btn btn-primary btn-sm" data-action="accept-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_CHECK} 采纳</button>`}
+        ${noop
+          ? `<span class="small muted" data-diff-noop-note>原文未改动，无需操作</span>`
+          : `${invalid ? "" : `<button class="btn btn-primary btn-sm" data-action="accept-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_CHECK} 采纳</button>`}
         <button class="btn btn-ghost btn-sm" data-action="reject-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_X} 跳过</button>
         ${!invalid || retryable ? `<button class="btn btn-secondary btn-sm" data-action="polish-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}" data-instruction="quantified">${invalid ? `${icon("rotate-ccw", 16)} 重试此条` : "AI 润色"}</button>` : ""}
-        ${invalid ? "" : `<button class="btn btn-ghost btn-sm" data-action="toggle-bullet-edit" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${icon("pencil", 16)} 编辑</button>`}
+        ${invalid ? "" : `<button class="btn btn-ghost btn-sm" data-action="toggle-bullet-edit" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${icon("pencil", 16)} 编辑</button>`}`}
       </div>
     </article>`;
 }
@@ -1230,28 +1265,47 @@ export function diffList(session, jobId) {
   const alignment = (session && session.alignment) || {};
   const diffs = alignment.diffs || [];
   const invalid = alignment.invalid_diffs || [];
-  /* 契约 A2：被零幻觉门禁拦下的条目是产品可信度的一部分，必须**如实列出**，
-   * 不能折进默认折叠的 <details> 里藏起来（只展示通过项就是美化产品）。
-   * 用 danger 左边框的 .wb-blocked 区块与可用建议明确分区，卡内仍走
-   * diffCard，逐条给出原文/建议/原因与来源状态。 */
-  const blockedCards = invalid
+  /* 后端 invalid_diffs 混装两类条目（api/services/alignment_rules.py:28-41,
+   * 135-148）：① 真·内容/零幻觉门禁拦截（missing / fabricated / 无来源新增 /
+   * 条目数越界）；② Phase A2 过滤的 no-op（原文 == 建议），其 provenance_state
+   * 多为 verified。混在一个「被门禁拦截」区块里，no-op 会显示成「高可信 + 可
+   * 采纳」，标题、说明、卡片三者自相矛盾。
+   * 用与后端 is_noop_diff 同口径的 isNoopDiff 拆开：
+   * - 门禁拦截项常显（契约 A2：不能藏）；
+   * - no-op 单独折叠分组，标题写明「原文未改动」，且卡片不渲染采纳按钮。 */
+  const noopDiffs = invalid.filter((diff) => isNoopDiff(diff));
+  const blockedDiffs = invalid.filter((diff) => !isNoopDiff(diff));
+  const blockedCards = blockedDiffs
     .map((diff, offset) => diffCard(diff, diffs.length + offset, jobId))
     .join("");
-  const blockedSection = invalid.length
+  const blockedSection = blockedDiffs.length
     ? `<section class="wb-blocked" data-wb-blocked data-wb-blocked-inline>
         <div class="wb-blocked__head">
-          <strong>${invalid.length} 条建议被零幻觉门禁拦截</strong>
+          <strong>${blockedDiffs.length} 条建议被零幻觉门禁拦截</strong>
           <p>这些改写缺少原文依据、与原文不符或条目数越界，已被拦下，不会进入定稿。逐条原因见卡片。</p>
         </div>
         <div class="wb-blocked__list">${blockedCards}</div>
       </section>`
     : "";
-  /* W4（2026-10-22，审计 W4）：终态失败且没有可用建议时，主区先给一张失败
-   * 摘要，再直接列出被拦截建议（不再折叠）。 */
+  const noopCards = noopDiffs
+    .map((diff, offset) =>
+      diffCard(diff, diffs.length + blockedDiffs.length + offset, jobId),
+    )
+    .join("");
+  /* no-op 不进入定稿，但要如实列出；单独折叠，避免与门禁拦截混谈。 */
+  const noopSection = noopDiffs.length
+    ? `<details class="wb-blocked__details" data-wb-noop>
+        <summary class="btn btn-outline btn-sm" data-wb-noop-toggle>原文未改动，无需改写（${noopDiffs.length} 条）</summary>
+        <div class="wb-blocked__list">${noopCards}</div>
+      </details>`
+    : "";
+  const invalidSections = `${blockedSection}${noopSection}`;
+  /* W4（2026-10-22，审计 W4）：终态失败且没有可用建议时，主区先给失败摘要，
+   * 再直接列出被拦截建议（门禁项不折叠，no-op 仍按上面的折叠分组）。 */
   const terminalFailure =
     alignment.status === "failed" || alignment.status === "canceled";
   if (terminalFailure && !diffs.length && invalid.length) {
-    return `<div class="diff-card-list" data-diff-list>${blockedSection}</div>`;
+    return `<div class="diff-card-list" data-diff-list>${invalidSections}</div>`;
   }
   if (!diffs.length && !invalid.length) {
     if (alignmentOutcomeKind(alignment) === "no_gap") {
@@ -1289,7 +1343,7 @@ export function diffList(session, jobId) {
   const validCards = diffs
     .map((diff, index) => diffCard(diff, index, jobId))
     .join("");
-  return `<div class="diff-card-list" data-diff-list>${validCards}${blockedSection}</div>`;
+  return `<div class="diff-card-list" data-diff-list>${validCards}${invalidSections}</div>`;
 }
 
 export function alignmentControls(session, resumes, jobId) {
