@@ -23,6 +23,7 @@ import {
   exportDock,
   formatElapsed,
   highlightSkillGapHtml,
+  isNoopDiff,
   jdProfileSummary,
   llmFailureNotice,
   gapNoticeHtml,
@@ -264,13 +265,22 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
   const jobsCapped =
     Array.isArray(jobs) && jobs.length >= WORKBENCH_JOBS_LIMIT;
   const pendingCount = Math.max(0, diffs.length - acceptedCount);
-  /* UX 走查 2026-08-28：provenance 硬门禁拦截的建议卡（invalid_diffs）也会
-     渲染在建议面板里，但头部计数此前只统计有效 diffs——出现「0 条改写建议」
-     与面板里 N 张待复核卡的口径分裂。这里并入同一行，措辞与 provenance
-     pill 的「建议复核」保持同一叫法（ADR-0033 §7 术语统一）。 */
-  const invalidCount = Array.isArray(alignment.invalid_diffs)
-    ? alignment.invalid_diffs.length
-    : 0;
+  /* invalid_diffs 混装两类条目（后端 api/services/alignment_rules.py:28-41,
+   * 135-148）：真·门禁拦截项 + Phase A2 的 no-op（原文 == 建议）。
+   * 头部/按钮只把前者叫「被门禁拦截」；no-op 单独表述为「原文未改动」。 */
+  const invalidDiffs = Array.isArray(alignment.invalid_diffs)
+    ? alignment.invalid_diffs
+    : [];
+  const noopCount = invalidDiffs.filter((diff) => isNoopDiff(diff)).length;
+  const blockedCount = invalidDiffs.length - noopCount;
+  const invalidBreakdown = [
+    blockedCount ? `${blockedCount} 条被门禁拦截` : "",
+    noopCount ? `${noopCount} 条原文未改动` : "",
+  ]
+    .filter(Boolean)
+    .join("、") || "模型未产出可用建议";
+  /* 有 invalid_diffs 时逐条分组在下方；纯模型失败没有分组，指回上方横幅。 */
+  const invalidHint = invalidDiffs.length ? "，原因见下方分组" : "，原因见上方横幅";
   const matchScore =
     (alignment.eval_score && alignment.eval_score.jd_match_score) ||
     gap.score ||
@@ -308,13 +318,31 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
    * 卡片里，窄屏要滚过整个头部才看得到。所以终态失败且有被拦截建议时，底栏换一个
    * 零成本的主 CTA：「查看被拦截建议（N）」；「重新运行对齐」从主位降为次按钮
    * （重试是花钱动作，不该是满屏红字下唯一且最显眼的入口）。
-   * 判定条件必须与 format.js::diffList 渲染 [data-wb-blocked] 的条件完全一致
-   * （终态 failed/canceled + 无可用建议 + 有 invalid_diffs），否则 CTA 会指向一个
-   * 不存在的折叠卡。 */
+   * 判定条件：终态 failed/canceled + 无可用建议 + 有 invalid_diffs。diffList
+   * 现在成败两态都会渲染 [data-wb-blocked]（契约 A2 要求如实常显），所以
+   * CTA 的落点始终存在；这里只决定窄屏失败态要不要把主 CTA 换成它。 */
   const blockedPanelRendered =
     ["failed", "canceled"].includes(alignment.status) &&
     !diffs.length &&
-    invalidCount > 0;
+    blockedCount > 0;
+  /* 契约 A2：阶段进度要在主视图可见（queued/running/succeeded/failed 与阶段名）。
+   * 右栏管线在窄屏「结果」页会被隐藏，所以主区也放一条状态行；样式复用既有
+   * .status-line / .dot，不新增 CSS 规则块。 */
+  const runStatusKey = alignment.status || "idle";
+  const runStatusLabel = STAGE_LABELS[runStatusKey] || runStatusKey || "待开始";
+  const runStageLabel =
+    alignment.stage && alignment.stage !== alignment.status
+      ? STAGE_LABELS[alignment.stage] || alignment.stage
+      : "";
+  /* 终态快照里 stage="done" 与 status="succeeded" 文案相同，别重复。 */
+  const runStageVisible = runStageLabel && runStageLabel !== runStatusLabel;
+  const runStatusDot = alignmentFailed
+    ? "dot-muted"
+    : alignmentRunning
+      ? "dot-warn"
+      : alignment.status === "succeeded"
+        ? "dot-success"
+        : "dot-neutral";
   /* W6（2026-10-23，审计 W6）：右栏第三个 tab 原来叫「面试记录」，但 pane 由
    * mountLiveSheet 填充，内容一直是「定稿 Live Sheet · 实时同步」——想找定稿的人
    * 不会点「面试记录」，想找面经的人点开看到的是简历。标签正名为「定稿预览」，
@@ -336,7 +364,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <div class="wb-tags">${tagItems.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</div>
         </div>
         <div class="wb-context-actions">
-          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(invalidCount)} 条建议被门禁拦截 · 0 条可用建议` : `${esc(diffs.length)} 条改写建议${invalidCount ? ` · ${esc(invalidCount)} 条建议复核` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳`}</span>
+          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(blockedCount)} 条建议被门禁拦截 · 0 条可用建议${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""}` : `${esc(diffs.length)} 条改写建议${blockedCount ? ` · ${esc(blockedCount)} 条被门禁拦截` : ""}${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳`}</span>
           <select class="input input-sm" data-job-switcher aria-label="切换岗位">
             ${jobs.map((item) => `<option value="${esc(item.job_id)}" ${item.job_id === jobId ? "selected" : ""}>${esc(item.title)}${item.company ? ` · ${esc(item.company)}` : ""}</option>`).join("")}
           </select>
@@ -370,11 +398,18 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
               ${viewMode === "diff" && alignment.diffs && alignment.diffs.length ? `<button class="btn btn-ghost btn-sm" type="button" data-action="toggle-live-compare">对比视图</button>` : ""}
             </div>
           </div>
+          <div class="status-line" data-align-run-status data-align-run-state="${esc(runStatusKey)}">
+            <span class="dot ${runStatusDot}" aria-hidden="true"></span>
+            <span>任务状态：${esc(runStatusLabel)}</span>
+            ${runStageVisible ? `<span>· 阶段：${esc(runStageLabel)}</span>` : ""}
+            ${blockedCount ? `<span>· ${esc(blockedCount)} 条被门禁拦截</span>` : ""}
+            ${noopCount ? `<span>· ${esc(noopCount)} 条原文未改动</span>` : ""}
+          </div>
           <div class="align-summary">
             <div><span class="summary-score">${matchScore == null ? "—" : esc(matchScore)}</span><span class="summary-unit">/ 100</span></div>
             ${alignmentFailed
               ? `<div class="align-metrics align-metrics--failed">
-                   <span class="align-metrics__failed-note">本轮没有可用建议：${esc(invalidCount)} 条被门禁拦截，原因见上方横幅</span>
+                   <span class="align-metrics__failed-note">本轮没有可用建议：${esc(invalidBreakdown)}${esc(invalidHint)}</span>
                  </div>`
               : `<div class="align-metrics">
               <div class="align-metric"><b>${esc(diffs.length)}</b><span>改写建议</span></div>
@@ -433,7 +468,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <input type="checkbox" name="run_eval" hidden>
         </form>
       </div>
-      ${barActive ? `<div class="wb-action-bar" data-wb-action-bar>${mobileActionBarHtml(resumes, alignmentRunning, alignment, blockedPanelRendered, invalidCount)}</div>` : ""}
+      ${barActive ? `<div class="wb-action-bar" data-wb-action-bar>${mobileActionBarHtml(resumes, alignmentRunning, alignment, blockedPanelRendered, blockedCount)}</div>` : ""}
     </div>`;
   const form = $("[data-form='split-align']");
   if (form) {
