@@ -336,7 +336,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <div class="wb-tags">${tagItems.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</div>
         </div>
         <div class="wb-context-actions">
-          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(invalidCount)} 条建议被门禁拦截 · 0 条可用建议` : `${esc(diffs.length)} 条改写建议${invalidCount ? ` · ${esc(invalidCount)} 条建议复核` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳`}</span>
+          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(invalidCount)} 条建议被门禁拦截 · 0 条可用建议` : `${esc(diffs.length)} 条改写建议${invalidCount ? ` · ${esc(invalidCount)} 条被门禁拦截` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳`}</span>
           <select class="input input-sm" data-job-switcher aria-label="切换岗位">
             ${jobs.map((item) => `<option value="${esc(item.job_id)}" ${item.job_id === jobId ? "selected" : ""}>${esc(item.title)}${item.company ? ` · ${esc(item.company)}` : ""}</option>`).join("")}
           </select>
@@ -370,6 +370,32 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
               ${viewMode === "diff" && alignment.diffs && alignment.diffs.length ? `<button class="btn btn-ghost btn-sm" type="button" data-action="toggle-live-compare">对比视图</button>` : ""}
             </div>
           </div>
+          ${(() => {
+            /* 契约 A2：阶段进度要在主视图可见（queued/running/succeeded/failed
+             * 与阶段名）。右栏管线在窄屏「结果」页会被隐藏，所以主区也放一条
+             * 状态行；样式复用既有 .status-line / .dot，不新增 CSS 规则块。 */
+            const statusKey = alignment.status || "idle";
+            const statusLabel = STAGE_LABELS[statusKey] || statusKey || "待开始";
+            const stageLabel =
+              alignment.stage && alignment.stage !== alignment.status
+                ? STAGE_LABELS[alignment.stage] || alignment.stage
+                : "";
+            /* 终态快照里 stage="done" 与 status="succeeded" 文案相同，别重复。 */
+            const showStage = stageLabel && stageLabel !== statusLabel;
+            const dotClass = alignmentFailed
+              ? "dot-muted"
+              : alignmentRunning
+                ? "dot-warn"
+                : alignment.status === "succeeded"
+                  ? "dot-success"
+                  : "dot-neutral";
+            return `<div class="status-line" data-align-run-status data-align-run-state="${esc(statusKey)}">
+              <span class="dot ${dotClass}" aria-hidden="true"></span>
+              <span>任务状态：${esc(statusLabel)}</span>
+              ${showStage ? `<span>· 阶段：${esc(stageLabel)}</span>` : ""}
+              ${invalidCount ? `<span>· ${esc(invalidCount)} 条被门禁拦截</span>` : ""}
+            </div>`;
+          })()}
           <div class="align-summary">
             <div><span class="summary-score">${matchScore == null ? "—" : esc(matchScore)}</span><span class="summary-unit">/ 100</span></div>
             ${alignmentFailed

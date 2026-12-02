@@ -60,19 +60,30 @@ export const $$ = (selector, root = document) => [...root.querySelectorAll(selec
 
 let vocabularyRequest = null;
 
+/* 与 format.js::ALIGN_STAGE_PERCENT 同源，键必须覆盖后端真实发出的全部
+ * stage（见 format.js 表头注释）。旧键 jd_profile / gap_analysis 只为历史
+ * 快照兼容保留。 */
 export const STAGE_WEIGHTS = {
+  idle: 0,
   queued: 0.05,
   running: 0.1,
+  init: 0.1,
+  classifying: 0.15,
   diagnose: 0.2,
-  jd_profile: 0.4,
+  extract: 0.25,
   jd_analysis: 0.45,
-  gap_analysis: 0.6,
+  jd_profiled: 0.55,
+  gap_analyzed: 0.6,
+  polishing: 0.7,
+  pipeline: 0.8,
   tailoring: 0.85,
   evaluation: 0.95,
   /* 简历优化（xzjobs 式）：overview 本地即时完成，polishing 为逐模块 LLM 阶段 */
   overview: 0.15,
-  polishing: 0.7,
   succeeded: 1,
+  done: 1,
+  jd_profile: 0.4,
+  gap_analysis: 0.6,
 };
 
 export const state = {

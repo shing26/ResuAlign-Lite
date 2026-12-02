@@ -637,16 +637,39 @@ function lineDiffOrdered(original, proposed) {
 /* Split canvas: match tone / stage derivation / HTML builders         */
 /* ------------------------------------------------------------------ */
 
+/* 进度百分比 / 阶段文案 / 阶段权重三张表必须与后端真实发出的 stage 一一对应
+ * （来源见 PR 的阶段 key 对照表）。后端实际发出的键：
+ *   - 作业状态：queued / running / succeeded / failed / canceled（registry）
+ *     + done（结果快照 stage，services/jobs.py:1681）
+ *   - 工作台 SSE：init / classifying / jd_analysis / pipeline
+ *     （api/services/workbench.py:706,714,752,877）
+ *   - 引擎：diagnose / jd_analysis / jd_profiled / gap_analyzed / tailoring /
+ *     evaluation（engine/__init__.py:306,330,416-417,469-470,607）
+ *   - 简历优化：overview / polishing（api/services/resume_optimize.py:48,73）
+ *   - 后端 _STAGE_LABELS 另声明 extract（api/services/jobs.py:310）
+ * 旧键 jd_profile / gap_analysis 只有映射、后端已不再发出，保留只为历史快照
+ * 不显示英文 key。 */
 export const ALIGN_STAGE_PERCENT = {
+  idle: 0,
   queued: 5,
   running: 10,
+  init: 10,
+  classifying: 15,
   diagnose: 20,
-  jd_profile: 40,
+  extract: 25,
   jd_analysis: 45,
-  gap_analysis: 60,
+  jd_profiled: 55,
+  gap_analyzed: 60,
+  polishing: 70,
+  pipeline: 80,
   tailoring: 85,
+  overview: 15,
   evaluation: 95,
   succeeded: 100,
+  done: 100,
+  /* 旧键兼容：后端已不再发出 */
+  jd_profile: 40,
+  gap_analysis: 60,
 };
 
 export const STAGE_STEPS = [
@@ -661,6 +684,12 @@ export const PROVENANCE_LABELS = {
   ambiguous: "建议复核",
   missing: "待确认",
   pending_review: "建议复核",
+  /* 后端真实写入的两种状态，原先没有映射会显示成「来源待核对」：
+   * fabricated = 内容/条目数校验不过、被零幻觉门禁拦下
+   * （engine/tailor.py:349,890；api/services/alignment_rules.py:120）；
+   * accepted = 用户已采纳（split-canvas.js 的已采纳判定）。 */
+  fabricated: "已拦截",
+  accepted: "已采纳",
 };
 
 /* P2 决策 2（2026-09-07）：置信度不再裸显英文枚举，与徽章体系共用一套
@@ -788,17 +817,33 @@ export const CONFIDENCE_BADGE_CLASS = {
 
 /* Shared stage labels (also re-exported by events.js for progress bars). */
 export const STAGE_LABELS = {
+  /* 作业 / 对齐状态（registry + alignment_lifecycle + analysis-status） */
+  idle: "待开始",
   queued: "排队中",
   running: "运行中",
+  succeeded: "已完成",
+  failed: "失败",
+  canceled: "已取消",
+  expired: "已过期",
+  done: "已完成",
+  /* 工作台 SSE 阶段 */
+  init: "初始化",
+  classifying: "岗位分类",
+  pipeline: "对齐流水线",
+  /* 引擎阶段 */
   diagnose: "诊断简历",
-  jd_profile: "提取JD画像",
-  jd_analysis: "提取JD画像与差距分析",
-  gap_analysis: "差距分析",
+  jd_analysis: "JD 画像与差距分析",
+  jd_profiled: "JD 画像已提取",
+  gap_analyzed: "差距分析完成",
   tailoring: "AI 改写简历",
   evaluation: "LLM 评估",
+  extract: "JD 内容提取",
   /* 简历优化（xzjobs 式）：overview = 本地整体分析，polishing = 模块润色 */
   overview: "整体分析",
   polishing: "模块化润色",
+  /* 旧键兼容：后端已不再发出，保留映射避免历史快照显示英文 key */
+  jd_profile: "提取JD画像",
+  gap_analysis: "差距分析",
 };
 
 export function matchTone(score) {
@@ -1121,7 +1166,16 @@ export function diffCard(diff, index, jobId) {
    * 到底怎么了。置信度徽标已按 #83 对 invalid 隐藏；这里再把 reason 与 warning
    * 合并成**一段**说明：先给这条自己的具体原因，再接门禁结论与下一步动作。 */
   const invalidSummary = invalid
-    ? [reasonText, invalidWarning].filter(Boolean).join("；")
+    ? [
+        [reasonText, invalidWarning].filter(Boolean).join("；"),
+        /* 契约 A2：被拦截条目同样要能看到置信度；只放在摘要文字里，避免
+         * 与「已拦截」徽标并列时又回到 W7 的多信号打架。 */
+        CONFIDENCE_LABELS[diff.confidence]
+          ? `模型置信度：${CONFIDENCE_LABELS[diff.confidence]}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
     : "";
   /* #17: modify diffs get character-level marks inside the card's 原文/优化
    * blocks (diff-char-del on the original side, diff-char-ins on the
@@ -1162,7 +1216,7 @@ export function diffCard(diff, index, jobId) {
         : reasonText
           ? `<div class="diff-card__reason" data-diff-reason>${esc(reasonText)}</div>`
           : ""}
-      ${provenance ? `<div class="provenance-quote">${esc(provenance)}</div>` : ""}
+      ${provenance ? `<div class="provenance-quote" data-provenance-quote><span class="small muted">原文依据（摘录）</span>${esc(provenance)}</div>` : ""}
       <div class="diff-card__actions" data-diff-actions>
         ${invalid ? "" : `<button class="btn btn-primary btn-sm" data-action="accept-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_CHECK} 采纳</button>`}
         <button class="btn btn-ghost btn-sm" data-action="reject-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_X} 跳过</button>
@@ -1176,32 +1230,30 @@ export function diffList(session, jobId) {
   const alignment = (session && session.alignment) || {};
   const diffs = alignment.diffs || [];
   const invalid = alignment.invalid_diffs || [];
-  /* W4（2026-10-22，审计 W4）：失败态原来把 3 张 465px 的「被拦截建议卡」
-   * 直接铺在主区，与头部「0 条建议」互相打脸。终态失败且没有可用建议时，
-   * 主区只给一张失败摘要 + 可展开的被拦截列表，默认不占三屏。 */
+  /* 契约 A2：被零幻觉门禁拦下的条目是产品可信度的一部分，必须**如实列出**，
+   * 不能折进默认折叠的 <details> 里藏起来（只展示通过项就是美化产品）。
+   * 用 danger 左边框的 .wb-blocked 区块与可用建议明确分区，卡内仍走
+   * diffCard，逐条给出原文/建议/原因与来源状态。 */
+  const blockedCards = invalid
+    .map((diff, offset) => diffCard(diff, diffs.length + offset, jobId))
+    .join("");
+  const blockedSection = invalid.length
+    ? `<section class="wb-blocked" data-wb-blocked data-wb-blocked-inline>
+        <div class="wb-blocked__head">
+          <strong>${invalid.length} 条建议被零幻觉门禁拦截</strong>
+          <p>这些改写缺少原文依据、与原文不符或条目数越界，已被拦下，不会进入定稿。逐条原因见卡片。</p>
+        </div>
+        <div class="wb-blocked__list">${blockedCards}</div>
+      </section>`
+    : "";
+  /* W4（2026-10-22，审计 W4）：终态失败且没有可用建议时，主区先给一张失败
+   * 摘要，再直接列出被拦截建议（不再折叠）。 */
   const terminalFailure =
     alignment.status === "failed" || alignment.status === "canceled";
   if (terminalFailure && !diffs.length && invalid.length) {
-    const blockedCards = invalid
-      .map((diff, index) => diffCard(diff, index, jobId))
-      .join("");
-    return `<div class="diff-card-list" data-diff-list>
-      <div class="wb-blocked" data-wb-blocked>
-        <div class="wb-blocked__head">
-          <strong>${invalid.length} 条建议被门禁拦截</strong>
-          <p>这些改写缺少原文依据，已被拦下、不会进入定稿。失败原因见上方横幅；展开可逐条查看或重试。</p>
-        </div>
-        <details class="wb-blocked__details">
-          <summary class="btn btn-outline btn-sm" data-wb-blocked-toggle>展开 ${invalid.length} 条被拦截建议</summary>
-          <div class="wb-blocked__list">${blockedCards}</div>
-        </details>
-      </div>
-    </div>`;
+    return `<div class="diff-card-list" data-diff-list>${blockedSection}</div>`;
   }
-  const cards = [...diffs, ...invalid]
-    .map((diff, index) => diffCard(diff, index, jobId))
-    .join("");
-  if (!cards) {
+  if (!diffs.length && !invalid.length) {
     if (alignmentOutcomeKind(alignment) === "no_gap") {
       return '<div class="diff-card-list" data-diff-list></div>';
     }
@@ -1234,7 +1286,10 @@ export function diffList(session, jobId) {
         <button class="btn btn-primary btn-sm" type="button" data-action="run-alignment">开始对齐</button>
       </div>`;
   }
-  return `<div class="diff-card-list" data-diff-list>${cards}</div>`;
+  const validCards = diffs
+    .map((diff, index) => diffCard(diff, index, jobId))
+    .join("");
+  return `<div class="diff-card-list" data-diff-list>${validCards}${blockedSection}</div>`;
 }
 
 export function alignmentControls(session, resumes, jobId) {
