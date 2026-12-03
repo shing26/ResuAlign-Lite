@@ -72,6 +72,199 @@ _FUZZY_COVERAGE_THRESHOLD = 0.85
 _FUZZY_LONG_QUOTE_CHARS = 60
 _FUZZY_LONG_COVERAGE_THRESHOLD = 0.75
 
+# ---------------------------------------------------------------------------
+# Project-block anchoring (RA-1)
+# ---------------------------------------------------------------------------
+# Numbers and proper nouns are evidence for the entry they appear in, not for
+# the resume as a whole: a metric earned in one project must not justify a
+# rewrite in another. These patterns and helpers are a stdlib-only mirror of
+# `resualign.resume_optimize.extract_project_modules`; tests/engine/
+# test_ra1_anchor.py locks the two splitters to the same output.
+_SECTION_HEADING_LINE_RE = re.compile(
+    r"^(?:#\s*)?(?:项目经历|项目经验|项目实践|科研经历|工作经历|工作经验|"
+    r"实习经历|projects?|work\s+experience|employment\s+history|"
+    r"internship|experience)[\s:：]*$",
+    re.IGNORECASE,
+)
+_BOUNDARY_HEADING_LINE_RE = re.compile(
+    r"^(?:#\s*)?(?:个人(?:信息|简介)|教育(?:背景|经历)|技能(?:清单|栈)?|"
+    r"专业技能|证书|荣誉|自我评价|summary|education|skills?|"
+    r"certifications?|awards?)[\s:：]*$",
+    re.IGNORECASE,
+)
+_DATE_RANGE_RE = re.compile(
+    r"\d{2,4}\s*[-—~–至/.]\s*(\d{2,4}|至今|现在|present|now)\b"
+    r"|\d{4}\s*年\s*[-—~–至/.]?\s*\d{0,4}\s*月?"
+    r"|(?:至今|现在|present|now)\s*$",
+    re.IGNORECASE,
+)
+_DATE_ONLY_LINE_RE = re.compile(
+    r"^[\d\s\-—~～–至/.年月日－presentnow ]+$",
+    re.IGNORECASE,
+)
+_ENTRY_HEADER_SPLIT_RE = re.compile(r"[|｜·•]")
+_BULLET_PREFIX_RE = re.compile(r"^[\s]*[-*•▪●○◦·∙‣◦◆◇■□★☆※]\s*")
+
+
+def _is_entry_header_line(line: str, current_entry_lines: list[str]) -> bool:
+    """True when ``line`` looks like the start of a new entry (title row)."""
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _BULLET_PREFIX_RE.match(stripped):
+        return False
+    # "2023.01 - 至今 项目名" or title rows with separators ("XX项目 | 负责人")
+    if _DATE_RANGE_RE.search(stripped):
+        return True
+    if len(stripped) <= 60 and _ENTRY_HEADER_SPLIT_RE.search(stripped):
+        return True
+    # A very short bare line after an existing entry is a title row too.
+    if current_entry_lines and len(stripped) <= 30 and not re.search(r"[。！？!?；;]", stripped):
+        return True
+    return False
+
+
+def _looks_like_title_line(line: str) -> bool:
+    """True for a short bare line that could be an entry title row."""
+    stripped = line.strip().lstrip("#").strip()
+    if not stripped or _BULLET_PREFIX_RE.match(stripped):
+        return False
+    if re.search(r"[。！？!?；;]", stripped):
+        return False
+    return len(stripped) <= 60
+
+
+def _split_section_into_entries(body: list[str]) -> list[list[str]]:
+    """Group a section body into entries separated by blank lines/title rows."""
+    entries: list[list[str]] = []
+    current: list[str] = []
+    previous_blank = False
+    for raw in body:
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            previous_blank = True
+            continue
+        if (previous_blank or _is_entry_header_line(stripped, current)) and current:
+            # "## 智能客服系统\n2023.01 - 2023.06\n- 要点": a date-only line
+            # right after a bare title line belongs to the same entry, not a
+            # new one.
+            if (
+                not previous_blank
+                and len(current) == 1
+                and _looks_like_title_line(current[0])
+                and _DATE_ONLY_LINE_RE.match(stripped)
+                and _DATE_RANGE_RE.search(stripped)
+            ):
+                current.append(line)
+                previous_blank = False
+                continue
+            entries.append(current)
+            current = []
+        current.append(line)
+        previous_blank = False
+    if current:
+        entries.append(current)
+    return [entry for entry in entries if entry]
+
+
+def _entry_title(entry_lines: list[str]) -> str:
+    for line in entry_lines:
+        stripped = _BULLET_PREFIX_RE.sub("", line).strip()
+        if stripped:
+            return stripped[:60]
+    return ""
+
+
+def _project_blocks(resume_text: str) -> list[dict]:
+    """Split experience sections into ``{module,index,title,original}`` blocks.
+
+    Same heuristics and output as ``resume_optimize.extract_project_modules``;
+    ``original`` is the whole entry text (title + bullets)."""
+    text = (resume_text or "").strip()
+    if not text:
+        return []
+    lines = text.splitlines()
+    # Collect ranges for every recognized boundary heading (experience ones
+    # keep the body; other sections just cut the previous body).
+    starts: list[int] = []
+    for i, raw in enumerate(lines):
+        heading = raw.strip().lstrip("#").strip()
+        if _SECTION_HEADING_LINE_RE.match(heading) or _BOUNDARY_HEADING_LINE_RE.match(heading):
+            starts.append(i)
+    if not starts:
+        return []
+    starts.append(len(lines) + 1)
+
+    modules: list[dict] = []
+    for pos, start in enumerate(starts[:-1]):
+        heading_raw = lines[start].strip().lstrip("#").strip()
+        if not _SECTION_HEADING_LINE_RE.match(heading_raw):
+            continue
+        section_name = heading_raw
+        end = starts[pos + 1] - 1
+        body = lines[start + 1 : end]
+        entries = _split_section_into_entries(body)
+        for index, entry_lines in enumerate(entries):
+            entry_text = "\n".join(entry_lines).strip()
+            if not entry_text:
+                continue
+            title = _entry_title(entry_lines) or f"{section_name} 第{index + 1}条"
+            modules.append(
+                {
+                    "module": section_name,
+                    "index": index,
+                    "title": title[:60],
+                    "original": entry_text,
+                }
+            )
+    return modules
+
+
+def _anchor_block(resume_text: str, original: str, provenance: str) -> str | None:
+    """Return the project block that owns this diff's evidence, or None.
+
+    ``add`` diffs carry no ``original``, so the (valid-only) provenance quote
+    is the anchor source. Exact substring match wins; whitespace-normalized
+    containment is the fallback. Multiple hits resolve deterministically:
+    longest block text first, then smallest section index, then earliest
+    position in the block list.
+    """
+    source = (original or "").strip()
+    if not source:
+        source = (provenance or "").strip()
+    if not source:
+        return None
+    blocks = _project_blocks(resume_text)
+    if not blocks:
+        return None
+
+    def pick(matches: list[tuple[int, dict]]) -> str:
+        best = min(
+            matches,
+            key=lambda pair: (-len(pair[1]["original"]), pair[1]["index"], pair[0]),
+        )
+        return best[1]["original"]
+
+    exact = [
+        (position, block)
+        for position, block in enumerate(blocks)
+        if source in block["original"]
+    ]
+    if exact:
+        return pick(exact)
+    normalized_source = _normalize_whitespace(source)
+    if not normalized_source:
+        return None
+    normalized = [
+        (position, block)
+        for position, block in enumerate(blocks)
+        if normalized_source in _normalize_whitespace(block["original"])
+    ]
+    if normalized:
+        return pick(normalized)
+    return None
+
 
 def _normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())
@@ -381,7 +574,12 @@ def verdict(item: dict, resume_text: str, jd_allowlist: str = "") -> dict:
     # #119 parity: add-type diffs are content-checked too (anchor truth does
     # not certify the numbers/entities inside proposed).
     if proposed and diff_type in {"modify", "remove", "add"}:
-        unsupported = _unsupported_content(proposed, resume_text, original, jd_allowlist)
+        # RA-1: bind evidence to the block this diff belongs to. Anchoring
+        # narrows the corpus only; an unresolved anchor keeps the previous
+        # whole-resume behavior byte-for-byte.
+        anchor = _anchor_block(resume_text, original, provenance)
+        corpus = anchor if anchor is not None else resume_text
+        unsupported = _unsupported_content(proposed, corpus, original, jd_allowlist)
         if unsupported:
             result["verdict"] = "blocked"
             result["reason"] = "fabricated"
