@@ -27,6 +27,7 @@ from ...job_library import (
 from ...llm_usage import llm_tenant_context, reset_llm_tenant, set_llm_tenant
 from ...observability import new_request_id, reset_request_id, set_request_id
 from . import llm_probe
+from .alignment_rules import annotate_noop_flags
 from .alignment_rules import is_noop_diff as _is_noop_diff  # noqa: F401
 from .alignment_writer import AlignmentOutcome, persist_alignment
 from .resume_print import render_resume_print_html
@@ -1682,8 +1683,8 @@ def _notify_alignment_outcome(
         "reason": outcome.alignment_reason,
         "error": outcome.alignment_user_error,
         "code": None,
-        "diffs": result.get("diffs") or [],
-        "invalid_diffs": outcome.invalid_diffs,
+        "diffs": annotate_noop_flags(result.get("diffs") or []),
+        "invalid_diffs": annotate_noop_flags(outcome.invalid_diffs),
         "draft": outcome.draft,
         "eval_score": outcome.eval_score,
         "notice": context._alignment_notice(

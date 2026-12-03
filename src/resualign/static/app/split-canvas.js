@@ -23,7 +23,6 @@ import {
   exportDock,
   formatElapsed,
   highlightSkillGapHtml,
-  isNoopDiff,
   jdProfileSummary,
   llmFailureNotice,
   gapNoticeHtml,
@@ -267,11 +266,12 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
   const pendingCount = Math.max(0, diffs.length - acceptedCount);
   /* invalid_diffs 混装两类条目（后端 api/services/alignment_rules.py:28-41,
    * 135-148）：真·门禁拦截项 + Phase A2 的 no-op（原文 == 建议）。
-   * 头部/按钮只把前者叫「被门禁拦截」；no-op 单独表述为「原文未改动」。 */
+   * 头部/按钮只把前者叫「被门禁拦截」；no-op 单独表述为「原文未改动」。
+   * is_noop 由后端投影下发（2026-12-03 契约），缺失字段按非 no-op 处理。 */
   const invalidDiffs = Array.isArray(alignment.invalid_diffs)
     ? alignment.invalid_diffs
     : [];
-  const noopCount = invalidDiffs.filter((diff) => isNoopDiff(diff)).length;
+  const noopCount = invalidDiffs.filter((diff) => diff.is_noop === true).length;
   const blockedCount = invalidDiffs.length - noopCount;
   const invalidBreakdown = [
     blockedCount ? `${blockedCount} 条被门禁拦截` : "",

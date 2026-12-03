@@ -14,7 +14,10 @@ from typing import Any, Optional
 
 from fastapi import Request
 
-from resualign.api.services.alignment_rules import strip_placeholders_in_diffs
+from resualign.api.services.alignment_rules import (
+    annotate_noop_flags,
+    strip_placeholders_in_diffs,
+)
 from resualign.engine.role_router import call_with_role
 from resualign.engine.tailor import strip_metric_placeholders
 from resualign.jd_profiler import JD_PROFILER_PROMPT_VERSION
@@ -587,9 +590,11 @@ def _session_sections_from_job(
             "reason": alignment_reason,
             "error": alignment_error or None,
             "code": None,
-            "diffs": strip_placeholders_in_diffs(job.get("diffs") or []),
-            "invalid_diffs": strip_placeholders_in_diffs(
-                job.get("invalid_diffs") or []
+            "diffs": annotate_noop_flags(
+                strip_placeholders_in_diffs(job.get("diffs") or [])
+            ),
+            "invalid_diffs": annotate_noop_flags(
+                strip_placeholders_in_diffs(job.get("invalid_diffs") or [])
             ),
             "draft": job.get("draft"),
             "eval_score": job.get("eval_score"),

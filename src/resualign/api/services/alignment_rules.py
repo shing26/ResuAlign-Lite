@@ -41,6 +41,24 @@ def is_noop_diff(diff: dict[str, Any]) -> bool:
     return bool(original) and original == proposed
 
 
+def annotate_noop_flags(
+    diffs: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Return a projected copy of ``diffs`` with an explicit ``is_noop`` flag.
+
+    2026-12-03（显式 no-op 标记契约）：读取投影层统一打标，前端只消费该
+    字段，不再本地重算。历史数据（库内 JSON 无该键）也由这里现算覆盖；
+    不写库、不加迁移，且只新增 ``is_noop`` 一个键。非 dict 条目原样透传。
+    """
+    annotated: list[dict[str, Any]] = []
+    for diff in diffs or []:
+        if not isinstance(diff, dict):
+            annotated.append(diff)
+            continue
+        annotated.append({**diff, "is_noop": is_noop_diff(diff)})
+    return annotated
+
+
 def report_has_gap(gap_report: Any) -> bool:
     """#111 / ADR-0041 决定 5 分型谓词：缺口证据 = 可行动方向非空。
 
