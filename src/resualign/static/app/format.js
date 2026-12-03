@@ -912,11 +912,12 @@ export function workbenchProgressPipelineHtml(session) {
   const missingGaps = (gap.gap_report && gap.gap_report.missing_keywords) || [];
   const diffs = alignment.diffs || [];
   /* invalid_diffs 混装门禁拦截项与 Phase A2 的 no-op，统计口径要分开：
-   * no-op 不是「被门禁拦截」。 */
+   * no-op 不是「被门禁拦截」。is_noop 由后端投影下发（2026-12-03 契约），
+   * 前端不再本地重算；字段缺失一律视为非 no-op。 */
   const invalidDiffs = Array.isArray(alignment.invalid_diffs)
     ? alignment.invalid_diffs
     : [];
-  const noopCount = invalidDiffs.filter((diff) => isNoopDiff(diff)).length;
+  const noopCount = invalidDiffs.filter((diff) => diff.is_noop === true).length;
   const blockedCount = invalidDiffs.length - noopCount;
 
   const alignmentRunning = ["queued", "running"].includes(alignment.status);
@@ -1130,18 +1131,11 @@ function provenanceBadgeIcon(stateKey) {
   return icon("triangle-alert", 12, "provenance-icon");
 }
 
-/* 与后端 api/services/alignment_rules.py::is_noop_diff 同口径：
- * modify/remove 且 original 与 proposed 去首尾空白后相同（且非空）。
- * Phase A2 把这类条目折进 invalid_diffs，但它们的 provenance_state 多为
- * verified——不能当作「零幻觉门禁拦截」展示，也没有可采纳的内容。 */
-export function isNoopDiff(diff) {
-  if (!diff) return false;
-  const type = diff.type;
-  if (type !== "modify" && type !== "remove") return false;
-  const original = String(diff.original || "").trim();
-  const proposed = String(diff.proposed || "").trim();
-  return Boolean(original) && original === proposed;
-}
+/* 与后端 api/services/alignment_rules.py::is_noop_diff 同口径的判定已移到
+ * 读取投影层：format.js 只消费后端下发的 is_noop 布尔字段（2026-12-03
+ * 显式 no-op 标记契约）。Phase A2 把这类条目折进 invalid_diffs，但它们的
+ * provenance_state 多为 verified——不能当作「零幻觉门禁拦截」展示，也没有
+ * 可采纳的内容。 */
 
 export function diffCard(diff, index, jobId) {
   const diffId = diff.diff_id || `diff-${index}`;
@@ -1163,7 +1157,7 @@ export function diffCard(diff, index, jobId) {
   const proposedText = diff.proposed || "";
   /* no-op（原文 == 建议）由后端 Phase A2 折进 invalid_diffs，但它不是
    * 「零幻觉门禁拦截」，也没有可采纳的内容：单独成组、不给采纳按钮。 */
-  const noop = isNoopDiff(diff);
+  const noop = diff.is_noop === true;
   const invalid =
     !noop &&
     (stateKey === "missing" ||
@@ -1270,11 +1264,12 @@ export function diffList(session, jobId) {
    * 条目数越界）；② Phase A2 过滤的 no-op（原文 == 建议），其 provenance_state
    * 多为 verified。混在一个「被门禁拦截」区块里，no-op 会显示成「高可信 + 可
    * 采纳」，标题、说明、卡片三者自相矛盾。
-   * 用与后端 is_noop_diff 同口径的 isNoopDiff 拆开：
+   * 用后端投影下发的 is_noop 布尔字段拆开（2026-12-03 契约；字段缺失按
+   * 非 no-op 处理）：
    * - 门禁拦截项常显（契约 A2：不能藏）；
    * - no-op 单独折叠分组，标题写明「原文未改动」，且卡片不渲染采纳按钮。 */
-  const noopDiffs = invalid.filter((diff) => isNoopDiff(diff));
-  const blockedDiffs = invalid.filter((diff) => !isNoopDiff(diff));
+  const noopDiffs = invalid.filter((diff) => diff.is_noop === true);
+  const blockedDiffs = invalid.filter((diff) => diff.is_noop !== true);
   const blockedCards = blockedDiffs
     .map((diff, offset) => diffCard(diff, diffs.length + offset, jobId))
     .join("");

@@ -33,7 +33,10 @@ from ..schemas import (
     WorkbenchRewriteResponse,
     WorkbenchRunRequest,
 )
-from ..services.alignment_rules import strip_placeholders_in_diffs
+from ..services.alignment_rules import (
+    annotate_noop_flags,
+    strip_placeholders_in_diffs,
+)
 from ..services.application_funnel import build_application_funnel
 from ..services.jobs import (
     PreanalyzeUnavailable,
@@ -419,12 +422,14 @@ def _prematch_for(
 
 
 def _clean_job_diff_placeholders(job: dict[str, Any]) -> dict[str, Any]:
-    """Strip legacy metric placeholders from projected diffs (2026-10-26)."""
+    """Strip legacy metric placeholders and add the no-op projection flag."""
     cleaned = dict(job)
     for key in ("diffs", "invalid_diffs"):
         value = cleaned.get(key)
         if isinstance(value, list):
-            cleaned[key] = strip_placeholders_in_diffs(value)
+            cleaned[key] = annotate_noop_flags(
+                strip_placeholders_in_diffs(value)
+            )
     return cleaned
 
 
