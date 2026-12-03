@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from ..evidence import anchored_supported_keywords
+from ..gate import _project_blocks
 from ..models import DiffItem, TailoredResume
 from ..prompt_versions import BULLET_REWRITE as _BULLET_REWRITE_STAGE
 from ..prompt_versions import TAILOR as _TAILOR_STAGE
@@ -637,6 +638,54 @@ def parse_diff_with_provenance(
     return diff, valid
 
 
+def _anchor_project_block(
+    blocks: list[dict], original: str, provenance: str
+) -> str | None:
+    """Return the project block that owns this diff's evidence (RA-1).
+
+    Mirrors ``gate._anchor_block``: exact containment first, whitespace-
+    normalized containment second; multiple hits resolve by longest block
+    text, then smallest section index, then earliest position. ``None`` is
+    the UNKNOWN case and callers keep the previous whole-resume corpus.
+    """
+    source = (original or "").strip()
+    if not source:
+        source = (provenance or "").strip()
+    if not source or not blocks:
+        return None
+
+    def pick(matches: list[tuple[int, dict]]) -> str:
+        best = min(
+            matches,
+            key=lambda pair: (
+                -len(pair[1].get("original") or ""),
+                int(pair[1].get("index", 0)),
+                pair[0],
+            ),
+        )
+        return str(best[1].get("original") or "")
+
+    exact = [
+        (position, block)
+        for position, block in enumerate(blocks)
+        if source in (block.get("original") or "")
+    ]
+    if exact:
+        return pick(exact) or None
+    normalized_source = _normalize_whitespace(source)
+    if not normalized_source:
+        return None
+    normalized = [
+        (position, block)
+        for position, block in enumerate(blocks)
+        if normalized_source
+        in _normalize_whitespace(block.get("original") or "")
+    ]
+    if normalized:
+        return pick(normalized) or None
+    return None
+
+
 def gate_diff_items(
     items: list[dict],
     resume_text: str,
@@ -653,6 +702,13 @@ def gate_diff_items(
     is judged against the same code the app runs. The A2 noop filter lives
     in the job layer (api/services/jobs) and is applied by callers after.
     """
+    # RA-1: evidence is scoped to the project entry the diff belongs to, so a
+    # metric or tool earned in one project cannot license a rewrite in another.
+    # The splitter is imported from the vendored gate instead of
+    # resume_optimize: an engine -> resume_optimize edge is a new static cycle
+    # under the modgraph ratchet, while gate._project_blocks is stdlib-only and
+    # locked equal to resume_optimize.extract_project_modules by tests.
+    project_blocks = _project_blocks(resume_text)
     diffs: list[DiffItem] = []
     invalid_diffs: list[DiffItem] = []
     for item in items:
@@ -667,8 +723,12 @@ def gate_diff_items(
         # #119：add 型同样过内容校验——add 恰是编造最自然的载体，锚点与支持句
         # 真实不代表 proposed 里的数字/专名有出处。
         if diff.proposed and diff.type in {"modify", "remove", "add"}:
+            anchor = _anchor_project_block(
+                project_blocks, diff.original, diff.provenance_quote
+            )
+            corpus = anchor or resume_text
             unsupported = _unsupported_content(
-                diff.proposed, resume_text, diff.original, jd_support
+                diff.proposed, corpus, diff.original, jd_support
             )
             if unsupported:
                 invalid_diffs.append(_mark_unsupported(diff, unsupported))
