@@ -32,32 +32,70 @@ function buildSidebar(core) {
 
   const style = document.createElement("style");
   style.textContent = `
+    :host {
+      color-scheme: light;
+      --ra-surface: #fff;
+      --ra-text: #0f172a;
+      --ra-text-muted: #64748b;
+      --ra-border: #e2e8f0;
+      --ra-entry-surface: #f8fafc;
+      --ra-entry-hover: #eef2ff;
+      --ra-accent: #4f46e5;
+      --ra-accent-fg: #fff;
+      --ra-accent-text: #4f46e5;
+      --ra-control-text: #000;
+      --ra-status: #059669;
+      --ra-error: #dc2626;
+      --ra-shadow-fab: 0 4px 14px rgba(0,0,0,.25);
+      --ra-shadow-panel: 0 10px 30px rgba(0,0,0,.18);
+    }
+    @media (prefers-color-scheme: dark) {
+      :host {
+        color-scheme: dark;
+        --ra-surface: #1e293b;
+        --ra-text: #f1f5f9;
+        --ra-text-muted: #94a3b8;
+        --ra-border: #334155;
+        --ra-entry-surface: #0f172a;
+        --ra-entry-hover: #312e81;
+        --ra-accent: #4f46e5;
+        --ra-accent-fg: #fff;
+        --ra-accent-text: #a5b4fc;
+        --ra-control-text: #f1f5f9;
+        --ra-status: #6ee7b7;
+        --ra-error: #fca5a5;
+        --ra-shadow-fab: 0 4px 14px rgba(0,0,0,.45);
+        --ra-shadow-panel: 0 10px 30px rgba(0,0,0,.5);
+      }
+    }
     .ra-fab { position: fixed; right: 18px; bottom: 18px; z-index: 2147483600;
       width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer;
-      background: #4f46e5; color: #fff; font-size: 12px; font-weight: 600;
-      box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+      background: var(--ra-accent); color: var(--ra-accent-fg); font-size: 12px; font-weight: 600;
+      box-shadow: var(--ra-shadow-fab); }
     .ra-sidebar { position: fixed; right: 18px; bottom: 70px; z-index: 2147483600;
-      width: 280px; max-height: 60vh; overflow-y: auto; background: #fff;
-      border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px;
-      box-shadow: 0 10px 30px rgba(0,0,0,.18); font: 13px/1.5 system-ui, sans-serif; color: #0f172a; }
+      width: 280px; max-height: 60vh; overflow-y: auto; background: var(--ra-surface);
+      border: 1px solid var(--ra-border); border-radius: 12px; padding: 12px;
+      box-shadow: var(--ra-shadow-panel); font: 13px/1.5 system-ui, sans-serif; color: var(--ra-text); }
     .ra-sidebar h3 { margin: 0 0 6px; font-size: 14px; }
-    .ra-tip { margin: 0 0 8px; color: #64748b; font-size: 12px; }
-    .ra-group { font-weight: 600; margin: 8px 0 4px; color: #4f46e5; font-size: 12px; }
+    .ra-tip { margin: 0 0 8px; color: var(--ra-text-muted); font-size: 12px; }
+    .ra-group { font-weight: 600; margin: 8px 0 4px; color: var(--ra-accent-text); font-size: 12px; }
     .ra-entry { display: flex; justify-content: space-between; gap: 6px; width: 100%;
-      border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 6px;
+      border: 1px solid var(--ra-border); background: var(--ra-entry-surface); border-radius: 6px;
       padding: 5px 8px; margin-bottom: 4px; cursor: pointer; text-align: left;
-      font: inherit; }
-    .ra-entry:hover { background: #eef2ff; }
+      font: inherit; color: var(--ra-control-text); }
+    .ra-entry:hover { background: var(--ra-entry-hover); }
     .ra-entry .ra-label { font-weight: 500; }
-    .ra-entry .ra-value { color: #64748b; max-width: 130px; overflow: hidden;
+    .ra-entry .ra-value { color: var(--ra-text-muted); max-width: 130px; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; }
     .ra-actions { display: flex; gap: 6px; margin-top: 8px; }
-    .ra-actions button { flex: 1; padding: 6px; border: 1px solid #e2e8f0;
-      border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
-    .ra-actions .ra-fill-all { background: #4f46e5; color: #fff; border-color: #4f46e5; }
-    .ra-status { margin-top: 6px; font-size: 12px; color: #059669; min-height: 16px; }
-    .ra-error { color: #dc2626; }
-    .ra-close { float: right; border: 0; background: none; cursor: pointer; font-size: 14px; }
+    .ra-actions button { flex: 1; padding: 6px; border: 1px solid var(--ra-border);
+      border-radius: 6px; background: var(--ra-surface); cursor: pointer; font: inherit;
+      color: var(--ra-control-text); }
+    .ra-actions .ra-fill-all { background: var(--ra-accent); color: var(--ra-accent-fg); border-color: var(--ra-accent); }
+    .ra-status { margin-top: 6px; font-size: 12px; color: var(--ra-status); min-height: 16px; }
+    .ra-error { color: var(--ra-error); }
+    .ra-close { float: right; border: 0; background: none; cursor: pointer; font-size: 14px;
+      color: var(--ra-control-text); }
   `;
   shadow.appendChild(style);
 

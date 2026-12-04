@@ -1,2 +1,4 @@
-/* 侧边栏样式在 content.js 中以 Shadow DOM 内联注入（sidebar.css 作为
- * web_accessible_resources 预留，供后续主题化时切换）。 */
+/* 侧边栏样式在 content.js 中以 Shadow DOM 内联注入；主题 token 也定义在
+ * 该样式块的 :host 规则中（浅色默认 + prefers-color-scheme 深色覆盖）。
+ * 本文件继续作为 web_accessible_resources 的预留载体，不参与渲染，避免
+ * shadow root 异步加载样式造成主题闪烁。 */
