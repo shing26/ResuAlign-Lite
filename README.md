@@ -8,6 +8,8 @@
 
 *Local-First Career Workbench with a Fail-Closed Resume Tailoring Gate*
 
+> **简历展示名：ResuAlign。** 仓库名沿用 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1450 passed / 70 ADR / 完整工作台）。
+
 [![CI](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![Version](https://img.shields.io/badge/version-1.1.0-blue?style=flat-square)](./CHANGELOG.md) [![ADR](https://img.shields.io/badge/ADR-0001--0070-orange?style=flat-square)](./docs/adr/) [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
 [30 秒看懂](#30-秒看懂) · [界面一览](#界面一览) · [核心能力](#核心能力) · [快速开始](#快速开始) · [系统架构](#系统架构) · [基准与评测](#基准与评测) · [隐私与边界](#隐私与安全边界) · [文档导航](#文档导航)
