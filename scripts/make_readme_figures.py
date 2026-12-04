@@ -420,7 +420,7 @@ def figure_before_after() -> str:
             font=FONT_MONO,
         )
     )
-    return svg(width, height, "".join(out), "ResuAlign-Lite 诊断前后对照：原始简历、本地规则打标、门禁约束重写")
+    return svg(width, height, "".join(out), "ResuAlign 诊断前后对照：原始简历、本地规则打标、门禁约束重写")
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +646,7 @@ def figure_hero() -> str:
 
     out.append(rect(64, 52, 44, 44, fill=accent, rx=11))
     out.append(text(86, 81, "RA", size=17, fill=bg, weight="800", anchor="middle"))
-    out.append(text(124, 76, "ResuAlign-Lite", size=22, fill=bright, weight="700"))
+    out.append(text(124, 76, "ResuAlign", size=22, fill=bright, weight="700"))
     out.append(
         text(
             124,
@@ -748,7 +748,7 @@ def figure_hero() -> str:
         width,
         height,
         "".join(out),
-        "ResuAlign-Lite：本地优先的求职工作台，每条改写必须溯源，"
+        "ResuAlign：本地优先的求职工作台，每条改写必须溯源，"
         "无原文依据的建议被门禁拦截",
     )
 
@@ -963,7 +963,7 @@ def figure_architecture() -> str:
         width,
         height,
         "".join(out),
-        "ResuAlign-Lite 流水线：采集、解析画像、角色路由、快速评估、受控改写、"
+        "ResuAlign 流水线：采集、解析画像、角色路由、快速评估、受控改写、"
         "防幻觉门禁、交付，横切成本、节点、看门狗与密钥护栏",
     )
 

@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="docs/assets/hero.svg" alt="ResuAlign-Lite：模型只能改写，不能编造" width="100%">
+<img src="docs/assets/hero.svg" alt="ResuAlign：模型只能改写，不能编造" width="100%">
 
-# ResuAlign-Lite
+# ResuAlign
 
 **隐私优先 · 防幻觉受控的本地求职工程化工作台**
 
 *Local-First Career Workbench with a Fail-Closed Resume Tailoring Gate*
 
-> **简历展示名：ResuAlign。** 仓库名沿用 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1450 passed / 70 ADR / 完整工作台）。
+> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1450 passed / 70 ADR / 完整工作台）。
 
 [![CI](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![Version](https://img.shields.io/badge/version-1.1.0-blue?style=flat-square)](./CHANGELOG.md) [![ADR](https://img.shields.io/badge/ADR-0001--0070-orange?style=flat-square)](./docs/adr/) [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
@@ -50,7 +50,7 @@
 - **通用大模型「润色」简历时随手捏造经历**：数字、公司、技术栈都可能凭空出现。
 - **多渠道投递的版本越攒越乱**：改过哪版、投给谁、结果如何，全靠记忆。
 
-ResuAlign-Lite 把这三件事分别落到工程机制上：结构化 JD 画像 + 缺口报告、带 provenance 的逐条改写 + fail-closed 门禁、岗位库与定稿版本历史 + 投递复盘。核心主张只有一条——**模型只能改写、重排、强调简历里已有的事实**。过不了门禁的改写会被拦截并标记「建议复核」，永远不会静默混进定稿。
+ResuAlign 把这三件事分别落到工程机制上：结构化 JD 画像 + 缺口报告、带 provenance 的逐条改写 + fail-closed 门禁、岗位库与定稿版本历史 + 投递复盘。核心主张只有一条——**模型只能改写、重排、强调简历里已有的事实**。过不了门禁的改写会被拦截并标记「建议复核」，永远不会静默混进定稿。
 
 门禁规则也不是本仓自说自话：`src/resualign/gate.py` 是 skill 仓 [true-tailor](https://github.com/shing26/truetailor) 的字节级 vendor 副本（同一套规则同时跑在 Claude Code / Codex 里），双方用哈希清单和双向对拍测试锁定——想改规则，必须上游优先。
 
@@ -132,7 +132,7 @@ python run.py resume.pdf --jd-file jd.txt               # 从文件读 JD
 
 ## 系统架构
 
-![ResuAlign-Lite 流水线：采集 → 解析画像 → 角色路由 → 快速评估 / 受控改写 → 门禁 → 交付](docs/assets/architecture.svg)
+![ResuAlign 流水线：采集 → 解析画像 → 角色路由 → 快速评估 / 受控改写 → 门禁 → 交付](docs/assets/architecture.svg)
 
 <details>
 <summary><b>文本版流水线（复制到终端 / Issue 用）</b></summary>
