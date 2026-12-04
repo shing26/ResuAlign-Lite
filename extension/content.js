@@ -57,7 +57,7 @@ function buildSidebar(core) {
         --ra-text-muted: #94a3b8;
         --ra-border: #334155;
         --ra-entry-surface: #0f172a;
-        --ra-entry-hover: #312e81;
+        --ra-entry-hover: #1e1b4b;
         --ra-accent: #4f46e5;
         --ra-accent-fg: #fff;
         --ra-accent-text: #a5b4fc;

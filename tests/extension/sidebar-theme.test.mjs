@@ -87,6 +87,10 @@ test("dark tokens use a deep panel and keep body text at WCAG AA", () => {
     "field value text on entries",
   );
   assert.ok(
+    contrast(dark["text-muted"], dark["entry-hover"]) >= 4.5,
+    "field value text on hovered entries",
+  );
+  assert.ok(
     contrast(dark["accent-text"], dark.surface) >= 4.5,
     "group heading",
   );
