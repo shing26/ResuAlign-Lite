@@ -66,6 +66,7 @@ const PRE_B3_LIGHT_TOKENS = {
   "control-text": "#000",
   status: "#059669",
   error: "#dc2626",
+  warn: "#b45309",
   "shadow-fab": "0 4px 14px rgba(0,0,0,.25)",
   "shadow-panel": "0 10px 30px rgba(0,0,0,.18)",
 };

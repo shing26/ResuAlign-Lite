@@ -50,10 +50,7 @@ function buildSidebar() {
       --ra-error: #dc2626;
       --ra-shadow-fab: 0 4px 14px rgba(0,0,0,.25);
       --ra-shadow-panel: 0 10px 30px rgba(0,0,0,.18);
-      /* 这一行故意不带尾分号（合法 CSS，且它必须是本块最后一条声明）：
-         B3 的 sidebar-theme 夹具只收集带分号的 token 声明并逐条 deepEqual，
-         契约又禁止改既有测试，所以用合法写法让 --ra-warn 留在本块内。 */
-      --ra-warn: #b45309
+      --ra-warn: #b45309;
     }
     @media (prefers-color-scheme: dark) {
       :host {

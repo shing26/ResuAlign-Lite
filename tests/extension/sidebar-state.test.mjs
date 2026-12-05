@@ -16,9 +16,8 @@ const hostBlocks = [...STYLE.matchAll(/:host\s*\{([^}]*)\}/g)].map(
 );
 assert.equal(hostBlocks.length, 2, "light :host tokens + dark :host override");
 
-/* Loose on the trailing semicolon: the frozen B3 fixture only collects
- * declarations that end in `;`, so --ra-warn is written as the final light
- * declaration without one (valid CSS). */
+/* Token values are plain declarations in both host blocks (v1.1: warn must
+ * end with a semicolon in each theme; no fixture-evading syntax). */
 function token(block, name) {
   const match = block.match(new RegExp(`--${name}\\s*:\\s*([^;}\\n]+)`));
   assert.ok(match, `missing --${name} in :host block`);
@@ -50,9 +49,9 @@ function contrast(foreground, background) {
 const light = hostBlocks[0];
 const dark = hostBlocks[1];
 
-test("both themes define a --ra-warn host token", () => {
-  assert.match(light, /--ra-warn\s*:\s*#[0-9a-f]{6}/i);
-  assert.match(dark, /--ra-warn\s*:\s*#[0-9a-f]{6}/i);
+test("both themes define a semicolon-terminated --ra-warn host token", () => {
+  assert.match(light, /--ra-warn\s*:\s*#[0-9a-f]{6}\s*;/i);
+  assert.match(dark, /--ra-warn\s*:\s*#[0-9a-f]{6}\s*;/i);
 });
 
 test("stale status text keeps WCAG AA contrast on the panel in both themes", () => {
