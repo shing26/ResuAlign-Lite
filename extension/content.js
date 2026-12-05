@@ -4,6 +4,8 @@
 
 let sidebarHost = null;
 let entries = [];
+let fillCore = null;
+let loadState = "idle";
 
 async function loadCore() {
   const url = chrome.runtime.getURL("fill-core.js");
@@ -24,7 +26,7 @@ async function loadProfiles() {
   return { core, stale: response.profiles.some((p) => p.profile.stale) };
 }
 
-function buildSidebar(core) {
+function buildSidebar() {
   if (sidebarHost) return;
   sidebarHost = document.createElement("div");
   sidebarHost.id = "ra-autofill-host";
@@ -48,6 +50,7 @@ function buildSidebar(core) {
       --ra-error: #dc2626;
       --ra-shadow-fab: 0 4px 14px rgba(0,0,0,.25);
       --ra-shadow-panel: 0 10px 30px rgba(0,0,0,.18);
+      --ra-warn: #b45309;
     }
     @media (prefers-color-scheme: dark) {
       :host {
@@ -66,6 +69,7 @@ function buildSidebar(core) {
         --ra-error: #fca5a5;
         --ra-shadow-fab: 0 4px 14px rgba(0,0,0,.45);
         --ra-shadow-panel: 0 10px 30px rgba(0,0,0,.5);
+        --ra-warn: #fbbf24;
       }
     }
     .ra-fab { position: fixed; right: 18px; bottom: 18px; z-index: 2147483600;
@@ -96,7 +100,13 @@ function buildSidebar(core) {
       color: var(--ra-control-text); }
     .ra-actions .ra-fill-all { background: var(--ra-accent); color: var(--ra-accent-fg); border-color: var(--ra-accent); }
     .ra-status { flex: 0 0 auto; margin-top: 6px; font-size: 12px; color: var(--ra-status); min-height: 16px; }
+    .ra-warn { color: var(--ra-warn); }
     .ra-error { color: var(--ra-error); }
+    .ra-actions button:disabled { opacity: .55; cursor: not-allowed; }
+    .ra-retry { flex: 0 0 auto; align-self: flex-start; margin-top: 6px; padding: 4px 10px;
+      border: 1px solid var(--ra-border); border-radius: 6px; background: var(--ra-surface);
+      color: var(--ra-control-text); cursor: pointer; font: inherit; }
+    .ra-retry[hidden] { display: none; }
     .ra-close { position: absolute; top: 6px; right: 8px; border: 0; background: none; cursor: pointer; font-size: 14px;
       color: var(--ra-control-text); }
   `;
@@ -114,6 +124,7 @@ function buildSidebar(core) {
       <button data-ra="fill-all" class="ra-fill-all">一键全填（实验）</button>
     </div>
     <div class="ra-status" data-ra="status"></div>
+    <button class="ra-retry" data-ra="retry" hidden>重试</button>
   `;
   shadow.appendChild(panel);
 
@@ -122,23 +133,46 @@ function buildSidebar(core) {
   fab.textContent = "回填";
   fab.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
+    if (!panel.hidden && loadState === "idle") startLoad();
   });
   shadow.appendChild(fab);
   panel.hidden = true;
   document.documentElement.appendChild(sidebarHost);
 
-  const status = (text, isError) => {
-    const node = shadow.querySelector('[data-ra="status"]');
-    node.textContent = text;
-    node.className = `ra-status${isError ? " ra-error" : ""}`;
-  };
-
   shadow.querySelector('[data-ra="close"]').addEventListener("click", () => {
     panel.hidden = true;
   });
 
-  // 分组渲染条目
-  const mount = shadow.querySelector('[data-ra="entries"]');
+  shadow.querySelector('[data-ra="retry"]').addEventListener("click", () => {
+    startLoad();
+  });
+
+  shadow.querySelector('[data-ra="next"]').addEventListener("click", () => {
+    if (!fillCore) return;
+    const next = fillCore.nextEmptyInput(document, document.activeElement);
+    if (next) {
+      next.focus();
+      next.scrollIntoView({ block: "center" });
+      setStatus("已定位到下一个空框");
+    } else {
+      setStatus("没有更多空输入框", "error");
+    }
+  });
+
+  shadow.querySelector('[data-ra="fill-all"]').addEventListener("click", () => {
+    if (!fillCore) return;
+    const count = fillCore.fillAll(document, entries);
+    setStatus(
+      count ? `已填 ${count} 个字段（请逐项核对）` : "没有匹配到字段",
+      count ? "" : "error",
+    );
+  });
+}
+
+/* 只填充既有面板的 entries 区；首次加载/重试都走这里，不销毁重建面板。 */
+function renderEntries(core) {
+  const mount = sidebarHost.shadowRoot.querySelector('[data-ra="entries"]');
+  mount.innerHTML = "";
   let lastGroup = "";
   for (const entry of entries) {
     if (entry.group !== lastGroup) {
@@ -156,30 +190,74 @@ function buildSidebar(core) {
         ? document.activeElement
         : core.nextEmptyInput(document, null);
       if (!target) {
-        status("页面上没有可填写的输入框", true);
+        setStatus("页面上没有可填写的输入框", "error");
         return;
       }
       core.setNativeValue(target, entry.value);
-      status(`已填入：${entry.label}`);
+      setStatus(`已填入：${entry.label}`);
     });
     mount.appendChild(btn);
   }
+}
 
-  shadow.querySelector('[data-ra="next"]').addEventListener("click", () => {
-    const next = core.nextEmptyInput(document, document.activeElement);
-    if (next) {
-      next.focus();
-      next.scrollIntoView({ block: "center" });
-      status("已定位到下一个空框");
-    } else {
-      status("没有更多空输入框", true);
-    }
-  });
+/* kind: ""（普通/成功）| "error" | "warn"（stale 等需注意但非失败的状态）。 */
+function setStatus(text, kind = "") {
+  const node = sidebarHost.shadowRoot.querySelector('[data-ra="status"]');
+  node.textContent = text;
+  node.className = `ra-status${kind === "error" ? " ra-error" : kind === "warn" ? " ra-warn" : ""}`;
+}
 
-  shadow.querySelector('[data-ra="fill-all"]').addEventListener("click", () => {
-    const count = core.fillAll(document, entries);
-    status(count ? `已填 ${count} 个字段（请逐项核对）` : "没有匹配到字段", !count);
-  });
+function setActionsDisabled(disabled) {
+  for (const button of sidebarHost.shadowRoot.querySelectorAll(".ra-actions button")) {
+    button.disabled = disabled;
+  }
+}
+
+function setRetryVisible(visible) {
+  sidebarHost.shadowRoot.querySelector('[data-ra="retry"]').hidden = !visible;
+}
+
+function setBusy(busy) {
+  const panel = sidebarHost.shadowRoot.querySelector(".ra-sidebar");
+  if (!busy) {
+    panel.removeAttribute("aria-busy");
+    return;
+  }
+  panel.setAttribute("aria-busy", "true");
+  sidebarHost.shadowRoot.querySelector('[data-ra="entries"]').innerHTML =
+    '<p class="ra-tip">加载中…</p>';
+}
+
+async function startLoad() {
+  if (loadState === "loading") return;
+  loadState = "loading";
+  const panel = sidebarHost.shadowRoot.querySelector(".ra-sidebar");
+  panel.hidden = false;
+  setBusy(true);
+  setActionsDisabled(true);
+  setRetryVisible(false);
+  setStatus("");
+  try {
+    const { core, stale } = await loadProfiles();
+    fillCore = core;
+    renderEntries(core);
+    loadState = "ready";
+    setBusy(false);
+    setActionsDisabled(false);
+    setStatus(
+      stale
+        ? "档案已过期（简历内容有改动），建议回简历中心重新生成"
+        : `已加载 ${entries.length} 个字段`,
+      stale ? "warn" : "",
+    );
+  } catch (error) {
+    loadState = "error";
+    setBusy(false);
+    setActionsDisabled(true);
+    sidebarHost.shadowRoot.querySelector('[data-ra="entries"]').innerHTML = "";
+    setStatus(error.message || "档案获取失败", "error");
+    setRetryVisible(true);
+  }
 }
 
 function escapeHtml(text) {
@@ -189,30 +267,10 @@ function escapeHtml(text) {
 }
 
 async function toggle() {
-  if (sidebarHost) {
-    const panel = sidebarHost.shadowRoot.querySelector(".ra-sidebar");
-    panel.hidden = !panel.hidden;
-    return;
-  }
-  buildSidebar({});
+  if (!sidebarHost) buildSidebar();
   const panel = sidebarHost.shadowRoot.querySelector(".ra-sidebar");
-  const mount = sidebarHost.shadowRoot.querySelector('[data-ra="entries"]');
-  mount.innerHTML = '<p class="ra-tip">正在从本地 ResuAlign 服务拉取档案…</p>';
-  try {
-    const { core, stale } = await loadProfiles();
-    // 重建侧边栏（含真实条目）
-    sidebarHost.remove();
-    sidebarHost = null;
-    buildSidebar(core);
-    const statusNode = sidebarHost.shadowRoot.querySelector('[data-ra="status"]');
-    statusNode.textContent = stale
-      ? "档案已过期（简历内容有改动），建议回简历中心重新生成"
-      : `已加载 ${entries.length} 个字段`;
-    sidebarHost.shadowRoot.querySelector(".ra-sidebar").hidden = false;
-  } catch (error) {
-    mount.innerHTML = `<p class="ra-tip ra-error">${escapeHtml(error.message)}</p>`;
-    panel.hidden = false;
-  }
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden && loadState === "idle") await startLoad();
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
