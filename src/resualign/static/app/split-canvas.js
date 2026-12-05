@@ -26,6 +26,7 @@ import {
   jdProfileSummary,
   llmFailureNotice,
   gapNoticeHtml,
+  jdNoticeHtml,
   jobApplyLinkHtml,
   jobCompletenessBadge,
   renderGap,
@@ -54,6 +55,10 @@ let workbenchJobs = [];
  * 时在切换器旁明确写「只载入了前 500 个」，不再假装下拉里就是全部。 */
 const WORKBENCH_JOBS_LIMIT = 500;
 let autoAnalyzedJd = false;
+/* P1（2026-12-06）：分析重试的在途闸。按钮虽然只渲染在失败态，但同一帧内
+ * 连点两次仍会在状态回写前发两次 POST；这里在第一次 await 之前上闸，第二次
+ * 直接忽略，避免并发分析（后端只按 queued/running 去重，挡不住同帧竞态）。 */
+let analysisRetryInFlight = false;
 /* #B4: once the alignment state has been reconciled against the real job
    (terminal status, expired job, or poll terminal), late replayed SSE
    events must not flip the session back to a phantom "running" state. */
@@ -436,6 +441,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <div class="wb-pane ${inspectorActive ? "active" : ""}" data-wb-pane="controls" data-wb-aux-pane="inspector" data-inspector-pane data-jd-canvas>
             <section class="pane-section" data-jd-summary>
               <h3>岗位职责萃取</h3>
+              ${jdNoticeHtml(jd) || ""}
               ${dutyText ? `<p class="workbench-duty-text">${esc(dutyText)}</p>` : `<p class="small muted">岗位职责摘要生成中。</p>`}
             </section>
             <section class="pane-section">
@@ -1090,6 +1096,10 @@ export async function renderOptimizerCanvas(app, jobId) {
   }
 }
 
+/* 自动分析只在「还没有画像、也没在跑、也没失败过」时触发：失败态如果每次
+ * 进工作台都自动重跑，用户会为同一个坏节点反复付费，且页面一刷新就再烧一
+ * 次。失败态改由 JD 失败提示里的「重试 JD 分析」手动触发，二者走同一条
+ * retryWorkbenchAnalysis 路径（同一接口、同一状态更新），只是触发时机不同。 */
 async function autoAnalyzeJd(session) {
   if (autoAnalyzedJd || !session || !session.session_id) return;
   const jd = session.jd || {};
@@ -1105,29 +1115,9 @@ async function autoAnalyzeJd(session) {
   }
   autoAnalyzedJd = true;
   try {
-    await api(
-      `/api/workbench/session/${encodeURIComponent(session.session_id)}/analyze`,
-      { method: "POST" },
-    );
-    if (activeSession) {
-      activeSession.jd = {
-        ...(activeSession.jd || {}),
-        status: "queued",
-        error: null,
-      };
-      activeSession.gap = {
-        ...(activeSession.gap || {}),
-        status: "queued",
-        error: null,
-      };
-      const app = $("#app-router-view");
-      if (app) {
-        const resumes = await api("/api/master-resumes");
-        renderSplitCanvas(app, activeSession, resumes, workbenchJobs);
-      }
-    }
+    await retryWorkbenchAnalysis(session);
   } catch {
-    /* keep the manual "解析 JD" button available for retry */
+    /* keep the manual "重试 JD 分析" entry available for retry */
   }
 }
 
@@ -1613,30 +1603,95 @@ export async function markAlignmentBlocked(message) {
   }
 }
 
-export async function analyzeActiveJd() {
-  const session = activeSession;
-  if (!session || !session.session_id) return;
-  const jd = session.jd || {};
-  if (jd.status === "queued" || jd.status === "running" || jd.profile) return;
-  await api(
-    `/api/workbench/session/${encodeURIComponent(session.session_id)}/analyze`,
-    { method: "POST" },
-  );
-  activeSession.jd = { ...jd, status: "queued", error: null };
-  activeSession.gap = {
-    ...(activeSession.gap || {}),
-    status: "queued",
-    error: null,
-  };
-  const app = $("#app-router-view");
-  if (app) {
-    renderSplitCanvas(
-      app,
-      activeSession,
-      await api("/api/master-resumes"),
-      workbenchJobs,
-    );
+/* P1（2026-12-06）：分析重试的统一判定。
+ * - pending：JD/差距任一阶段 queued/running，禁止再发请求；
+ * - complete：画像与缺口报告都在，没有可重跑的东西；
+ * - null：JD 失败（无画像）或差距失败（有画像、无报告），可重试。
+ * 后端 analyze 端点本身只对「gap 阶段未落定」放行（workspace.py
+ * session_gap_stage_pending），这里的前端判定与之对齐，不额外扩大范围。 */
+export function workbenchAnalysisRetryBlocked(session) {
+  const target = session || null;
+  if (!target || !target.session_id) return "no-session";
+  const jd = target.jd || {};
+  const gap = target.gap || {};
+  if (
+    jd.status === "queued" ||
+    jd.status === "running" ||
+    gap.status === "queued" ||
+    gap.status === "running"
+  ) {
+    return "pending";
   }
+  if (jd.profile && gap.gap_report) return "complete";
+  return null;
+}
+
+/* P1（2026-12-06）：重整 JD 画像 / 差距分析。``retry-gap-stage`` 与
+ * ``analyze-jd`` 两个入口都走这里，保证「自动、手动、重试」共用同一个接口与
+ * 同一套状态回写；``options.request`` 仅用于测试注入。 */
+export async function retryWorkbenchAnalysis(session = activeSession, options = {}) {
+  const target = session;
+  const request = options.request || api;
+  const button = options.button || null;
+  const blocked = workbenchAnalysisRetryBlocked(target);
+  if (blocked) return { started: false, reason: blocked };
+  if (analysisRetryInFlight) return { started: false, reason: "in-flight" };
+  analysisRetryInFlight = true;
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+  }
+  try {
+    await request(
+      `/api/workbench/session/${encodeURIComponent(target.session_id)}/analyze`,
+      { method: "POST" },
+    );
+    target.jd = {
+      ...(target.jd || {}),
+      status: "queued",
+      error: null,
+      code: null,
+    };
+    target.gap = {
+      ...(target.gap || {}),
+      status: "queued",
+      error: null,
+      code: null,
+    };
+    if (target === activeSession) {
+      const app = $("#app-router-view");
+      if (app) {
+        try {
+          const resumes = await api("/api/master-resumes");
+          renderSplitCanvas(app, target, resumes, workbenchJobs);
+        } catch {
+          /* 状态已回写为 queued；SSE/轮询会继续把失败横幅换掉 */
+        }
+      }
+    }
+    return { started: true };
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+    throw error;
+  } finally {
+    analysisRetryInFlight = false;
+  }
+}
+
+export async function analyzeActiveJd(options = {}) {
+  const session = activeSession;
+  if (!session || !session.session_id) {
+    return { started: false, reason: "no-session" };
+  }
+  const jd = session.jd || {};
+  if (jd.status === "queued" || jd.status === "running") {
+    return { started: false, reason: "pending" };
+  }
+  if (jd.profile) return { started: false, reason: "complete" };
+  return retryWorkbenchAnalysis(session, options);
 }
 
 async function pollAlignmentJob() {

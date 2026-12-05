@@ -62,6 +62,7 @@ import {
   setWbAuxPane,
   setWbViewMode,
   markAlignmentBlocked,
+  retryWorkbenchAnalysis,
   startAlignmentRun,
   syncLiveSheetDraft,
 } from "./split-canvas.js";
@@ -2708,15 +2709,49 @@ const actions = {
     toast("规则已删除", "success");
     render();
   },
-  "analyze-jd": async () => {
+  "analyze-jd": async (button) => {
     try {
-      await analyzeActiveJd();
+      const result = await analyzeActiveJd({ button });
+      if (result && result.started === false) {
+        if (result.reason === "pending" || result.reason === "in-flight") {
+          toast("JD 分析正在进行中，请稍候", "info");
+        } else if (result.reason === "complete") {
+          toast("JD 分析已完成，无需重复解析", "info");
+        }
+        return;
+      }
       toast("已开始解析 JD", "success");
   } catch (error) {
     if (isApiKeyUnconfigured(error)) {
         renderApiKeyGuide($("#app-router-view"));
       } else {
         toast(error.message || "JD 解析失败", "error");
+      }
+    }
+  },
+  /* P1（2026-12-06）：format.js 的失败提示里一直有 data-action="retry-gap-stage"，
+   * 但 actions 分发表没有对应处理器，点击完全无反应。这里接到与 analyze-jd
+   * 同一条分析重跑路径；成功/失败/在途的区分交给 split-canvas 判定，
+   * 进行中重复点击只提示、不再发请求。 */
+  "retry-gap-stage": async (button) => {
+    try {
+      const result = await retryWorkbenchAnalysis(undefined, { button });
+      if (result && result.started === false) {
+        if (result.reason === "pending" || result.reason === "in-flight") {
+          toast("分析正在进行中，请稍候", "info");
+        } else if (result.reason === "complete") {
+          toast("分析已完成，无需重试", "info");
+        } else {
+          toast("请先打开岗位工作台再重试", "info");
+        }
+        return;
+      }
+      toast("已重新开始差距分析", "success");
+    } catch (error) {
+      if (isApiKeyUnconfigured(error)) {
+        renderApiKeyGuide($("#app-router-view"));
+      } else {
+        toast(error.message || "重试差距分析失败", "error");
       }
     }
   },

@@ -782,6 +782,22 @@ export function gapNoticeHtml(gap) {
     </div>`;
 }
 
+/* P1（2026-12-06）：JD 画像失败态的行动位。
+ * profileFailed 时左/右栏只剩「岗位职责摘要生成中」与一条红色进度条，用户
+ * 没有重试入口，只能删岗位重建。这里给出与 gapNoticeHtml 同构的失败提示 +
+ * 「重试 JD 分析」，data-action 复用既有 ``analyze-jd`` 处理器。
+ * 保持纯函数（只吃 jd 对象），便于 node:test 直接单测文案与入口。 */
+export function jdNoticeHtml(jd) {
+  if (!jd || jd.status !== "failed" || jd.profile) return null;
+  const notice = llmFailureNotice(jd.code, jd.error || "JD 画像提取失败");
+  return `
+    <div class="gap-notice" data-jd-notice role="status">
+      <div class="gap-notice__head"><strong>${esc(notice.label)}</strong><span class="gap-notice__code">${esc(notice.code || "")}</span></div>
+      <div class="small muted">${esc(notice.action)}</div>
+      <button type="button" class="btn btn-outline btn-sm" data-action="analyze-jd">重试 JD 分析</button>
+    </div>`;
+}
+
 /* Module 4 (2026-10-12): diagnosis staleness three-state display.
  * ``diagnosis_status`` comes from the backend (``_diagnosis_for_row``):
  * ``valid`` → show score; ``stale`` → show score + expiry reason;
