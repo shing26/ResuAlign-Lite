@@ -73,11 +73,14 @@ function buildSidebar(core) {
       background: var(--ra-accent); color: var(--ra-accent-fg); font-size: 12px; font-weight: 600;
       box-shadow: var(--ra-shadow-fab); }
     .ra-sidebar { position: fixed; right: 18px; bottom: 70px; z-index: 2147483600;
-      width: 280px; max-height: 60vh; overflow-y: auto; background: var(--ra-surface);
+      display: flex; flex-direction: column; width: 280px; max-height: 60vh;
+      overflow: hidden; background: var(--ra-surface);
       border: 1px solid var(--ra-border); border-radius: 12px; padding: 12px;
       box-shadow: var(--ra-shadow-panel); font: 13px/1.5 system-ui, sans-serif; color: var(--ra-text); }
-    .ra-sidebar h3 { margin: 0 0 6px; font-size: 14px; }
-    .ra-tip { margin: 0 0 8px; color: var(--ra-text-muted); font-size: 12px; }
+    .ra-sidebar[hidden] { display: none; }
+    .ra-sidebar > [data-ra="entries"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .ra-sidebar h3 { flex: 0 0 auto; margin: 0 0 6px; font-size: 14px; }
+    .ra-tip { flex: 0 0 auto; margin: 0 0 8px; color: var(--ra-text-muted); font-size: 12px; }
     .ra-group { font-weight: 600; margin: 8px 0 4px; color: var(--ra-accent-text); font-size: 12px; }
     .ra-entry { display: flex; justify-content: space-between; gap: 6px; width: 100%;
       border: 1px solid var(--ra-border); background: var(--ra-entry-surface); border-radius: 6px;
@@ -87,14 +90,14 @@ function buildSidebar(core) {
     .ra-entry .ra-label { font-weight: 500; }
     .ra-entry .ra-value { color: var(--ra-text-muted); max-width: 130px; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; }
-    .ra-actions { display: flex; gap: 6px; margin-top: 8px; }
+    .ra-actions { flex: 0 0 auto; display: flex; gap: 6px; margin-top: 8px; }
     .ra-actions button { flex: 1; padding: 6px; border: 1px solid var(--ra-border);
       border-radius: 6px; background: var(--ra-surface); cursor: pointer; font: inherit;
       color: var(--ra-control-text); }
     .ra-actions .ra-fill-all { background: var(--ra-accent); color: var(--ra-accent-fg); border-color: var(--ra-accent); }
-    .ra-status { margin-top: 6px; font-size: 12px; color: var(--ra-status); min-height: 16px; }
+    .ra-status { flex: 0 0 auto; margin-top: 6px; font-size: 12px; color: var(--ra-status); min-height: 16px; }
     .ra-error { color: var(--ra-error); }
-    .ra-close { float: right; border: 0; background: none; cursor: pointer; font-size: 14px;
+    .ra-close { position: absolute; top: 6px; right: 8px; border: 0; background: none; cursor: pointer; font-size: 14px;
       color: var(--ra-control-text); }
   `;
   shadow.appendChild(style);
