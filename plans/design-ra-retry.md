@@ -83,3 +83,54 @@
 - **范围核对**：`git diff --name-only c6d364f...HEAD` 仅含契约 Allowed
   paths 内文件；未改后端/接口/既有断言，无新增依赖，未合并或关闭 PR。
 
+## 整改轮（2026-12-06，AC4 行为级证据）
+
+Verifier 判定：PASS，但 D1 —— 原 AC4 的「旧实现红」是**导入级**
+（新导出缺失导致链接期 SyntaxError，0 条测试体执行），不构成运行时行为
+证据。本轮只补运行时测试，不改既有测试与源码断言。
+
+- **新增文件**：`tests/frontend/dom/retry-gap-stage.test.mjs`（3 条用例）。
+  用 happy-dom 引导真实 `main.js`（真实 actions 分发器 + 真实按钮），
+  `fetch` 桩覆盖 auth/jobs/session/resumes/analyze，断言：
+  1. `retry-gap-stage` 点击 → 恰好 1 次
+     `POST /api/workbench/session/j1/analyze`，失败横幅消失、状态回 queued；
+  2. 在途（POST 未返回）时按钮 `disabled`，且绕过 disabled 再分发 click
+     不产生第二次 POST；
+  3. JD 失败入口 `analyze-jd` 点击 → 一次 `POST .../j2/analyze`。
+- **旧实现行为级红原始输出**（临时把 `c6d364f` 的 `main.js` /
+  `split-canvas.js` 覆盖进 worktree，跑完 `git checkout --` 恢复，
+  `git status --short` 无源码改动）：
+
+  ```
+  ✖ retry-gap-stage click dispatches exactly one analyze POST (4025.5375ms)
+    Error: timeout waiting for first analyze POST
+  ✖ a second click while the analyze request is in flight is ignored (4029.8782ms)
+    Error: timeout waiting for first analyze POST for j3
+  ✖ JD failure retry entry dispatches one analyze POST (4015.3852ms)
+    Error: timeout waiting for [data-jd-notice] [data-action="analyze-jd"] on j2
+  ℹ tests 3
+  ℹ pass 0
+  ℹ fail 3
+  ```
+
+  红的原因是点击后没有任何 POST（无 `retry-gap-stage` 处理器）/无 JD 失败
+  入口，而非导入或语法错误；base 上按钮本身仍由旧 `format.js` 正常渲染。
+
+- **新实现全绿原始输出**：
+
+  ```
+  ✔ retry-gap-stage click dispatches exactly one analyze POST (35.6845ms)
+  ✔ a second click while the analyze request is in flight is ignored (91.2532ms)
+  ✔ JD failure retry entry dispatches one analyze POST (38.1400ms)
+  ℹ tests 3
+  ℹ pass 3
+  ℹ fail 0
+  ```
+
+- **门禁（整改后）**：
+  - `npm install --prefix tests/frontend --no-audit --no-fund` → up to date
+  - 全量前端/extension 测试 → **699 passed / 0 failed**（原 696 + 新 3）
+  - `node tests/frontend/imports-check.mjs` → `import graph OK`
+  - 逐文件 `node --input-type=module --check` → 全部通过
+
+
