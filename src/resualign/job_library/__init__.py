@@ -2552,6 +2552,39 @@ class JobLibraryStore(_SqliteStore):
             params,
         )
 
+    def sync_job_application_status(
+        self,
+        tenant_id: str,
+        job_id: str,
+        status: str,
+    ) -> Optional[dict[str, Any]]:
+        """Mirror one job status move into the application fact source.
+
+        The legacy PATCH entry uses this for every post-delivery status
+        (applied / interview / offer / withdrawn) so the funnel and the board
+        cannot drift apart. Returns the application row, or ``None`` when the
+        job does not exist or a never-delivered job is withdrawn.
+        """
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                job = conn.execute(
+                    "SELECT * FROM library_jobs"
+                    " WHERE tenant_id = ? AND job_id = ?",
+                    (tenant_id, job_id),
+                ).fetchone()
+                if job is None:
+                    return None
+                self._sync_application_for_status(
+                    conn, tenant_id, job_id, job, status
+                )
+                row = conn.execute(
+                    "SELECT * FROM job_applications"
+                    " WHERE tenant_id = ? AND job_id = ?",
+                    (tenant_id, job_id),
+                ).fetchone()
+        return self._application_row(row) if row is not None else None
+
     def upsert_job_application(
         self,
         tenant_id: str,

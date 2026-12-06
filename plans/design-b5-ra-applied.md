@@ -63,11 +63,16 @@
    - `upsert_job_application()` 删除「无定稿抛 `UserStoreError`」分支，改调 `_application_evidence()`；无定稿时如实写 unbound 证据。
    - 新增 `_sync_application_for_status()`：把看板状态移动镜像到 `job_applications`。applied/interview/offer 缺失时创建，已存在时刷新证据并按需推进状态；withdrawn 仅更新已存在记录，绝不凭空创建。
    - `bulk_update_status()` 在两条更新分支（append-only 重记投递 / 正常状态推进）里、同一 SQLite 事务内调用 `_sync_application_for_status()`，幂等键缓存仍由路由层在写入前短路，重放不重复写。
+   - 新增公开 `sync_job_application_status()`：给 legacy PATCH 入口复用同一镜像逻辑
+     （applied/interview/offer 创建或刷新，withdrawn 只收敛已存在记录），返回事实源行，
+     岗位不存在或从未投递即放弃时返回 `None`。
 2. `src/resualign/api/routers/jobs.py`
-   - `update_library_job()`：事实源写入失败由 `logger.info` 吞掉改为抛 `HTTPException(422, detail)`；空返回值按 404 处理；成功响应只在事实源写入后返回。
+   - `update_library_job()`：**覆盖全部投递后状态**。`已投递` 保留旧 upsert 路径（一次写入刷新证据与 applied_at）；`面试中/已拿Offer` 走 `sync_job_application_status` 创建或推进 application 并写 outcome_at；`放弃` 只更新已存在 application，从未投递不创建。显式 draft 状态不会因同时带 applied_at 而创建投递。
+   - 任一事实源写入失败由 `logger.info` 吞掉改为抛 `HTTPException(422, detail)`；applied/interview/offer 的空返回值按 404 处理，withdrawn 的 no-op 视为成功；成功响应只在事实源写入后返回。
 3. `tests/api/test_job_applications_api.py`（扩展）
    - 无定稿 POST 投递成功且三角色字段如实、漏斗计数 +1；旧「必须定稿」断言替换为新的 unbound 语义。
    - 旧 PATCH 记录投递在无定稿时可同步；monkeypatch 事实源写失败时 PATCH 返回 422 且带可读原因。
+   - **Verifier 整改新增 4 条入口级测试**：draft→面试中 PATCH 创建 application（unbound、status=interview、applied_at/outcome_at 如实、漏斗计数 1）；applied→已拿Offer PATCH 把同一 application 推进到 offer；draft→放弃 PATCH 不创建 application（GET 404、漏斗 0）；面试中同步失败返回 422 可读原因。`applied_at + 状态` 同一 PATCH 只写一次（漏斗仍 1 行）。
 4. `tests/api/test_kanban_transitions.py`（扩展）
    - bulk 已投递无定稿创建 unbound application；有定稿绑定版本 + sha；面试中/已拿Offer 更新同一记录不重复；直接进入面试中会创建；放弃只更新已存在记录、不凭空创建；幂等重放响应与事实源不变；漏斗计数与看板「已投递及以后」同口径。
 5. `tests/storage/test_job_applications.py`（契约修订 v1.1 唯一允许的改动）
@@ -110,16 +115,32 @@ assert _funnel_applications() == len(board_applied_and_beyond)
 E       AssertionError: assert 0 == 3
 ```
 
+### Verifier 复核整改（AC2 PATCH 覆盖全部投递后状态）
+
+Verifier 指出原实现只同步 PATCH applied，面试中/已拿Offer/放弃 直接 200 且事实源未写。
+整改后新增入口级测试在 base `6abfdc2` 上行为级红：
+
+```
+$ PYTHONPATH=src python -m pytest -q --tb=line \
+  tests/api/test_job_applications_api.py::test_patch_interview_creates_application_and_matches_funnel \
+  tests/api/test_job_applications_api.py::test_patch_offer_updates_the_existing_application \
+  tests/api/test_job_applications_api.py::test_patch_withdrawn_never_creates_an_application \
+  tests/api/test_job_applications_api.py::test_patch_interview_sync_failure_returns_error
+...
+test_job_applications_api.py:202: AssertionError: {"detail":"Application not found"}   # draft→面试中未写事实源
+test_job_applications_api.py:232: AssertionError: {"detail":"Application not found"}   # applied→已拿Offer 未写
+test_job_applications_api.py:262: AttributeError: ... has no attribute 'sync_job_application_status'
+3 failed, 1 passed in 151.07s
+```
+
+（`draft→放弃不创建` 在旧实现上本来就通过，作为防回归断言保留。）
+
 ### 修复后验证
-- 本地后端（PR 测试文件）：`19 passed`（`tests/api/test_job_applications_api.py` + `tests/api/test_kanban_transitions.py`）。
+- 本地后端（PR 测试文件）：`23 passed`（`tests/api/test_job_applications_api.py` + `tests/api/test_kanban_transitions.py`，含整改新增 4 条）。
 - 本地 storage：`5 passed`。
 - 本地前端全量：`713 passed`（`node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs`）。
 - `node tests/frontend/imports-check.mjs` → `import graph OK`；全部 `static/app/*.js` ESM syntax check 通过。
 - `ruff check src/ tests/ benchmarks/ run.py` → `All checks passed!`。
-- **CI 同一 SHA `85d6802`（PR #220）全绿**：
-  - Stage 1 unit + contract：`1490 passed, 7 skipped`，总覆盖率 **89.31%**（门槛 85%）；
-    Frontend unit tests `# tests 713 / # pass 713 / # fail 0`；import graph OK。
-  - Stage 2 benchmark / Stage 3 Playwright smoke / Stage 4 cold start / Stage 5 css budget /
-    Stage 6 visual snapshots 全部 `pass`。
-- 本机全量 `PYTHONPATH=src python -m pytest tests/ -q` → `1490 passed, 7 skipped in 614.17s`（exit 0）。
-  本机跑得慢是因为多会话并发负载（单跑 storage 5 例曾用 6m55s），结果与 CI 一致。
+- 本机全量 `PYTHONPATH=src python -m pytest tests/ -q` → `1494 passed, 7 skipped in 439.84s`（exit 0）。
+- **CI**：整改前实现 SHA `85d6802` 曾全绿（1490 passed / 覆盖率 89.31% / 前端 713）；
+  整改后最终 SHA 的 CI 结果见 PR #220 最新 run。

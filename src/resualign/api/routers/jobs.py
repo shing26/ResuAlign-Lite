@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from ...alignment_lifecycle import transition_alignment
 from ...app.context import context
 from ...jd_analysis import jd_context_summary
+from ...job_library.status_lifecycle import canonical_status
 from ...llm_usage import llm_tenant_context
 from ...prematch import compute_match_signals, prematch_enabled  # ADR-0064
 from ..deps import get_current_user, get_local_ingest_user
@@ -837,19 +838,36 @@ async def update_library_job(job_id: str, req: JobUpdateRequest, request: Reques
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if job is None:
         raise HTTPException(status_code=404, detail='Job not found')
-    # ADR-0067：旧「记录投递」按钮仍走 PATCH 写 applied_at/status，这里同步到
-    # 投递事实源（绑定当前定稿版本；没有定稿时如实记 unbound 证据）。事实源
-    # 写失败必须让请求失败，不能向用户显示「已投递」而漏斗里没有这条记录。
+    # ADR-0067：旧「记录投递」按钮与看板终态拖拽仍走 PATCH 写 status/applied_at，
+    # 这里把每个投递后状态都同步到事实源（绑定当前定稿版本；没有定稿时如实记
+    # unbound 证据）。事实源写失败必须让请求失败，不能向用户显示成功而漏斗里
+    # 没有这条记录。
     applied_at = timeline.get('applied_at')
-    wants_applied = req.status in ('applied', '已投递') or bool(applied_at)
-    if wants_applied:
+    target_status = canonical_status(req.status) if req.status else ''
+    post_delivery = ('applied', 'interview', 'offer', 'withdrawn')
+    if target_status in post_delivery:
+        sync_status = target_status
+    elif applied_at and not target_status:
+        # Only an applied-date edit without an explicit status means 已投递;
+        # an explicit draft/其他 status must never create an application.
+        sync_status = 'applied'
+    else:
+        sync_status = ''
+    if sync_status:
         try:
-            application = context._jobs.upsert_job_application(
-                user['user_id'], job_id, applied_at=applied_at or None
-            )
+            if sync_status == 'applied':
+                # 保留旧的「记录投递」路径：一次写入同时刷新证据与 applied_at。
+                application = context._jobs.upsert_job_application(
+                    user['user_id'], job_id, applied_at=applied_at or None
+                )
+            else:
+                application = context._jobs.sync_job_application_status(
+                    user['user_id'], job_id, sync_status
+                )
         except context.UserStoreError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if application is None:
+        # withdrawn 对从未投递的岗位是合法的 no-op；其余状态必须拿到事实源行。
+        if application is None and sync_status != 'withdrawn':
             raise HTTPException(status_code=404, detail='Job not found')
     return job
 
