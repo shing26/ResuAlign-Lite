@@ -111,4 +111,15 @@ E       AssertionError: assert 0 == 3
 ```
 
 ### 修复后验证
-提交/CI 结果在 PR 中回填。
+- 本地后端（PR 测试文件）：`19 passed`（`tests/api/test_job_applications_api.py` + `tests/api/test_kanban_transitions.py`）。
+- 本地 storage：`5 passed`。
+- 本地前端全量：`713 passed`（`node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs`）。
+- `node tests/frontend/imports-check.mjs` → `import graph OK`；全部 `static/app/*.js` ESM syntax check 通过。
+- `ruff check src/ tests/ benchmarks/ run.py` → `All checks passed!`。
+- **CI 同一 SHA `85d6802`（PR #220）全绿**：
+  - Stage 1 unit + contract：`1490 passed, 7 skipped`，总覆盖率 **89.31%**（门槛 85%）；
+    Frontend unit tests `# tests 713 / # pass 713 / # fail 0`；import graph OK。
+  - Stage 2 benchmark / Stage 3 Playwright smoke / Stage 4 cold start / Stage 5 css budget /
+    Stage 6 visual snapshots 全部 `pass`。
+- 本机全量 `PYTHONPATH=src python -m pytest tests/ -q` → `1490 passed, 7 skipped in 614.17s`（exit 0）。
+  本机跑得慢是因为多会话并发负载（单跑 storage 5 例曾用 6m55s），结果与 CI 一致。
