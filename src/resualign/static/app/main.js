@@ -296,11 +296,34 @@ async function handleRoute(app) {
   const route = (rawRoute || "dashboard").split("/")[0] || "dashboard";
   const params = new URLSearchParams(queryString || "");
 
+  /* B3（2026-12-06）：URL 是职位库筛选的唯一来源。每次从 hash 应用查询都先
+   * 整份重置再按出现的键覆盖；缺席键必须清空，不能继承上一轮全局状态——
+   * 否则从 #/jobs?status=applied 切到 #/jobs 时，列表会永远停在「已投递」。 */
   const applyJobsQuery = () => {
+    state.filters = {
+      job_function: "",
+      seniority: "",
+      status: "",
+      search: "",
+      sort: "match_score_desc",
+      audience: "all",
+      city: "",
+      salary: "",
+      matchMin: 0,
+      savedOnly: false,
+      recentOnly: false,
+      work_status: "all",
+    };
     const sort = params.get("sort");
     if (
       sort &&
-      ["updated_at_desc", "match_score_desc", "match_score_asc"].includes(sort)
+      [
+        "updated_at_desc",
+        "match_score_desc",
+        "match_score_asc",
+        "salary_desc",
+        "deadline_asc",
+      ].includes(sort)
     ) {
       state.filters.sort = sort;
     }
@@ -2310,8 +2333,9 @@ const actions = {
       window.location.hash = `#/workspace/${encodeURIComponent(match.job_id)}?skill=${encodeURIComponent(skill)}`;
       return;
     }
-    state.filters = { ...state.filters, search: skill };
-    navigate("jobs");
+    /* B3：筛选只认 URL（见 handleRoute 的 applyJobsQuery），关键字必须进
+     * hash，不能只写 state.filters，否则路由应用查询时会被整份重置清掉。 */
+    window.location.hash = `#/jobs?search=${encodeURIComponent(skill)}`;
     toast(`未找到要求「${skill}」的岗位，已在职位库带关键词搜索`, "info");
   },
   "open-job-detail": async (button) => {
