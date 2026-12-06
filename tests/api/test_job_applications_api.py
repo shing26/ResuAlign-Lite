@@ -7,9 +7,10 @@ from fastapi.testclient import TestClient
 
 import resualign.api as api_module
 from resualign.api import app
-from resualign.job_library import JobLibraryStore
+from resualign.job_library import JobLibraryStore, canonical_status
 from resualign.jobs import JobRegistry
 from resualign.settings_store import SettingsStore
+from resualign.store_base import UserStoreError
 from resualign.workspace import (
     ApplicationStore,
     MasterResumeStore,
@@ -58,11 +59,30 @@ def _save_draft(job_id: str) -> dict:
     return response.json()
 
 
-def test_record_requires_final_draft():
+def test_record_without_final_draft_records_unbound_evidence():
+    """A real delivery without a saved draft is recorded honestly (unbound)."""
     job = _job()
-    response = client.post("/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"})
-    assert response.status_code == 422
-    assert "定稿" in response.json()["detail"]
+    response = client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["version_id"] is None
+    assert body["final_draft_version"] == 0
+    assert body["draft_sha256"] == ""
+    assert body["channel"] == "官网"
+    assert body["status"] == "applied"
+
+    fetched = client.get("/api/jobs/" + job["job_id"] + "/application")
+    assert fetched.status_code == 200
+    assert fetched.json()["final_draft_version"] == 0
+    assert fetched.json()["draft_sha256"] == ""
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert job_now["status"] == "已投递"
+    assert job_now["applied_at"]
+
+    funnel = client.get("/api/analytics/application-funnel").json()
+    assert funnel["counts"]["applications"] == 1
 
 
 def test_record_binds_current_version():
@@ -125,3 +145,125 @@ def test_legacy_patch_syncs_application():
     application = client.get("/api/jobs/" + job["job_id"] + "/application")
     assert application.status_code == 200
     assert application.json()["applied_at"] == "2026-10-29"
+
+
+def test_legacy_patch_without_final_draft_syncs_unbound_application():
+    """The old 记录投递 button must work even when nothing was finalized."""
+    job = _job()
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "applied_at": "2026-12-01"},
+    )
+    assert response.status_code == 200, response.text
+    application = client.get("/api/jobs/" + job["job_id"] + "/application")
+    assert application.status_code == 200, application.text
+    body = application.json()
+    assert body["version_id"] is None
+    assert body["final_draft_version"] == 0
+    assert body["draft_sha256"] == ""
+    assert body["applied_at"] == "2026-12-01"
+    assert body["status"] == "applied"
+
+
+def test_legacy_patch_returns_error_when_application_write_fails(monkeypatch):
+    """A failed fact-source write must not be reported as a successful PATCH."""
+    job = _job()
+
+    def _boom(*args, **kwargs):
+        raise UserStoreError("投递事实源写入失败")
+
+    monkeypatch.setattr(api_module._jobs, "upsert_job_application", _boom)
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 422
+    assert "投递事实源写入失败" in response.json()["detail"]
+
+
+def _application(job_id: str):
+    return client.get("/api/jobs/" + job_id + "/application")
+
+
+def _funnel_applications() -> int:
+    body = client.get("/api/analytics/application-funnel").json()
+    return body["counts"]["applications"]
+
+
+def test_patch_interview_creates_application_and_matches_funnel():
+    """draft → 面试中 through PATCH is a delivery fact, not just a label."""
+    job = _job()
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "面试中", "applied_at": "2026-12-02"},
+    )
+    assert response.status_code == 200, response.text
+
+    application = _application(job["job_id"])
+    assert application.status_code == 200, application.text
+    body = application.json()
+    assert body["status"] == "interview"
+    assert body["version_id"] is None
+    assert body["final_draft_version"] == 0
+    assert body["draft_sha256"] == ""
+    assert body["applied_at"] == "2026-12-02"
+    assert body["outcome_at"]
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "interview"
+    # One delivery, one row: applied_at + status in the same PATCH write once.
+    assert _funnel_applications() == 1
+
+
+def test_patch_offer_updates_the_existing_application():
+    """applied → 已拿Offer through PATCH advances the same application."""
+    job = _job()
+    assert (
+        client.patch(
+            "/api/jobs/" + job["job_id"], json={"status": "applied"}
+        ).status_code
+        == 200
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "已拿Offer", "offer_at": "2026-12-05"},
+    )
+    assert response.status_code == 200, response.text
+
+    application = _application(job["job_id"])
+    assert application.status_code == 200, application.text
+    body = application.json()
+    assert body["status"] == "offer"
+    assert body["outcome_at"]
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "offer"
+    assert _funnel_applications() == 1
+
+
+def test_patch_withdrawn_never_creates_an_application():
+    """draft → 放弃 is not a delivery; no application may be invented."""
+    job = _job()
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "放弃", "rejected_at": "2026-12-06"},
+    )
+    assert response.status_code == 200, response.text
+    assert _application(job["job_id"]).status_code == 404
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert _funnel_applications() == 0
+
+
+def test_patch_interview_sync_failure_returns_error(monkeypatch):
+    """Interview/offer PATCH must fail loudly when the fact source fails."""
+    job = _job()
+
+    def _boom(*args, **kwargs):
+        raise UserStoreError("投递事实源写入失败")
+
+    monkeypatch.setattr(
+        api_module._jobs, "sync_job_application_status", _boom
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "面试中"}
+    )
+    assert response.status_code == 422
+    assert "投递事实源写入失败" in response.json()["detail"]

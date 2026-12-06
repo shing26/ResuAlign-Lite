@@ -2420,6 +2420,171 @@ class JobLibraryStore(_SqliteStore):
                 ).fetchall()
         return [self._application_row(row) for row in rows]
 
+    def _application_evidence(
+        self,
+        conn: sqlite3.Connection,
+        tenant_id: str,
+        job_id: str,
+        job: sqlite3.Row,
+    ) -> tuple[str | None, int, str]:
+        """Return the truthful ``(version_id, version, sha256)`` evidence pair.
+
+        A job with no saved final draft records an unbound application
+        ``(None, 0, "")`` — never a borrowed version or a fabricated hash.
+        """
+        draft = (job["final_draft"] or "").strip()
+        version = conn.execute(
+            "SELECT version_id, version, sha256 FROM final_draft_versions"
+            " WHERE tenant_id = ? AND job_id = ?"
+            " ORDER BY version DESC LIMIT 1",
+            (tenant_id, job_id),
+        ).fetchone()
+        if version is not None:
+            sha = (version["sha256"] or "") or (
+                self._final_draft_sha256(draft) if draft else ""
+            )
+            return version["version_id"], int(version["version"]), sha
+        if not draft:
+            return None, 0, ""
+        return (
+            None,
+            int(job["final_draft_version"] or 0),
+            self._final_draft_sha256(draft),
+        )
+
+    def _sync_application_for_status(
+        self,
+        conn: sqlite3.Connection,
+        tenant_id: str,
+        job_id: str,
+        job: sqlite3.Row,
+        target_status: str,
+    ) -> None:
+        """Mirror one job status move into the application fact source.
+
+        ``applied``/``interview``/``offer`` create the application when it is
+        missing (a real delivery happened even without a saved draft);
+        ``withdrawn`` only updates an existing application, so a job that was
+        never delivered cannot fabricate one.
+        """
+        target = canonical_status(target_status)
+        if target not in ("applied", "interview", "offer", "withdrawn"):
+            return
+        existing = conn.execute(
+            "SELECT * FROM job_applications"
+            " WHERE tenant_id = ? AND job_id = ?",
+            (tenant_id, job_id),
+        ).fetchone()
+        now = time.time()
+        if target == "withdrawn":
+            if existing is None:
+                return
+            conn.execute(
+                "UPDATE job_applications SET status = 'withdrawn',"
+                " outcome_at = ?, updated_at = ?"
+                " WHERE tenant_id = ? AND job_id = ?",
+                (
+                    existing["outcome_at"] or self._today_string(),
+                    now,
+                    tenant_id,
+                    job_id,
+                ),
+            )
+            return
+        version_id, draft_version, sha = self._application_evidence(
+            conn, tenant_id, job_id, job
+        )
+        applied = (job["applied_at"] or "").strip() or self._today_string()
+        if existing is None:
+            status = target
+            current = canonical_status(job["status"])
+            if target == "applied" and current == "withdrawn":
+                # A withdrawn job that never produced an application must not
+                # grow one from a stale board move: there is no delivery fact.
+                return
+            if target == "applied" and current in ("interview", "offer"):
+                # An applied re-record on an already-advanced job keeps the
+                # application aligned with the job's real funnel stage.
+                status = current
+            outcome_at = (
+                self._today_string()
+                if status in ("interview", "offer")
+                else None
+            )
+            conn.execute(
+                "INSERT INTO job_applications ("
+                " application_id, tenant_id, job_id, version_id,"
+                " final_draft_version, draft_sha256, channel, applied_at,"
+                " status, outcome_at, notes, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, ?)",
+                (
+                    uuid.uuid4().hex, tenant_id, job_id, version_id,
+                    draft_version, sha, applied, status, outcome_at,
+                    now, now,
+                ),
+            )
+            return
+        # Refresh the evidence binding. Only an explicit outcome move rewrites
+        # the application status; a plain 已投递 refresh leaves it untouched.
+        assignments = [
+            "version_id = ?",
+            "final_draft_version = ?",
+            "draft_sha256 = ?",
+            "applied_at = ?",
+            "updated_at = ?",
+        ]
+        params: list[Any] = [
+            version_id,
+            draft_version,
+            sha,
+            (existing["applied_at"] or "").strip() or applied,
+            now,
+        ]
+        if target in ("interview", "offer"):
+            assignments.append("status = ?")
+            params.append(target)
+            assignments.append("outcome_at = ?")
+            params.append(existing["outcome_at"] or self._today_string())
+        params.extend([tenant_id, job_id])
+        conn.execute(
+            f"UPDATE job_applications SET {', '.join(assignments)}"
+            " WHERE tenant_id = ? AND job_id = ?",
+            params,
+        )
+
+    def sync_job_application_status(
+        self,
+        tenant_id: str,
+        job_id: str,
+        status: str,
+    ) -> Optional[dict[str, Any]]:
+        """Mirror one job status move into the application fact source.
+
+        The legacy PATCH entry uses this for every post-delivery status
+        (applied / interview / offer / withdrawn) so the funnel and the board
+        cannot drift apart. Returns the application row, or ``None`` when the
+        job does not exist or a never-delivered job is withdrawn.
+        """
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                job = conn.execute(
+                    "SELECT * FROM library_jobs"
+                    " WHERE tenant_id = ? AND job_id = ?",
+                    (tenant_id, job_id),
+                ).fetchone()
+                if job is None:
+                    return None
+                self._sync_application_for_status(
+                    conn, tenant_id, job_id, job, status
+                )
+                row = conn.execute(
+                    "SELECT * FROM job_applications"
+                    " WHERE tenant_id = ? AND job_id = ?",
+                    (tenant_id, job_id),
+                ).fetchone()
+        return self._application_row(row) if row is not None else None
+
     def upsert_job_application(
         self,
         tenant_id: str,
@@ -2432,7 +2597,10 @@ class JobLibraryStore(_SqliteStore):
         """Record (or refresh) the application for one job.
 
         ADR-0067: binds the current final-draft version + sha256 so the P0
-        evidence chain can point at exactly what was submitted.
+        evidence chain can point at exactly what was submitted. Recording a
+        real delivery does not require a saved draft: without one the row
+        honestly carries ``version_id=NULL`` / ``final_draft_version=0`` /
+        ``draft_sha256=''``.
         """
         now = time.time()
         applied = (applied_at or "").strip() or self._today_string()
@@ -2446,20 +2614,9 @@ class JobLibraryStore(_SqliteStore):
                 ).fetchone()
                 if job is None:
                     return None
-                draft = (job["final_draft"] or "").strip()
-                if not draft:
-                    raise UserStoreError("请先保存定稿，再记录投递")
-                version = conn.execute(
-                    "SELECT version_id, version, sha256 FROM final_draft_versions"
-                    " WHERE tenant_id = ? AND job_id = ?"
-                    " ORDER BY version DESC LIMIT 1",
-                    (tenant_id, job_id),
-                ).fetchone()
-                version_id = version["version_id"] if version else None
-                draft_version = int(version["version"]) if version else int(
-                    job["final_draft_version"] or 0
+                version_id, draft_version, sha = self._application_evidence(
+                    conn, tenant_id, job_id, job
                 )
-                sha = (version["sha256"] if version else "") or self._final_draft_sha256(draft)
                 existing = conn.execute(
                     "SELECT * FROM job_applications"
                     " WHERE tenant_id = ? AND job_id = ?",
@@ -2840,6 +2997,11 @@ class JobLibraryStore(_SqliteStore):
                                 or time.strftime("%Y-%m-%d")
                             ),
                         )
+                        # The board move is the delivery fact: keep the
+                        # application spine in sync in the same transaction.
+                        self._sync_application_for_status(
+                            conn, tenant_id, job_id, row, status
+                        )
                         results.append(
                             {
                                 "job_id": job_id,
@@ -2898,6 +3060,9 @@ class JobLibraryStore(_SqliteStore):
                                 or time.strftime("%Y-%m-%d")
                             ),
                         )
+                    self._sync_application_for_status(
+                        conn, tenant_id, job_id, updated_row, status
+                    )
                     results.append(
                         {
                             "job_id": job_id,

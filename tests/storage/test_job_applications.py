@@ -18,11 +18,17 @@ def _job(store: JobLibraryStore) -> dict:
     return store.create_job(TENANT, title="后端工程师", jd_text="Java 后端")
 
 
-def test_record_application_requires_final_draft(tmp_path):
+def test_record_application_without_final_draft_is_unbound(tmp_path):
     store = _store(tmp_path)
     job = _job(store)
-    with pytest.raises(UserStoreError):
-        store.upsert_job_application(TENANT, job["job_id"], channel="官网")
+    row = store.upsert_job_application(TENANT, job["job_id"], channel="官网")
+    assert row["version_id"] is None
+    assert row["final_draft_version"] == 0
+    assert row["draft_sha256"] == ""
+    assert row["status"] == "applied"
+    projected = store.get_job(TENANT, job["job_id"])
+    assert projected["status"] == "已投递"
+    assert projected["applied_at"]
 
 
 def test_record_application_binds_version_and_projects_state(tmp_path):
