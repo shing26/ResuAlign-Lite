@@ -242,3 +242,140 @@ def test_job_detail_update_accepts_application_result():
     r = client.get("/api/jobs", headers=_auth_headers())
     row = next(j for j in r.json() if j["job_id"] == job_id)
     assert row["application_result"] == "screen_pass"
+
+
+# --- R5: the board must write the application fact source --------------------
+
+
+def _save_draft(job_id: str) -> dict:
+    r = client.post(
+        f"/api/jobs/{job_id}/final-draft",
+        json={"draft": "定稿正文", "accepted_diff_ids": []},
+        headers=_auth_headers(),
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _application(job_id: str) -> dict | None:
+    r = client.get(f"/api/jobs/{job_id}/application", headers=_auth_headers())
+    if r.status_code == 404:
+        return None
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _funnel_applications() -> int:
+    body = client.get(
+        "/api/analytics/application-funnel", headers=_auth_headers()
+    ).json()
+    return body["counts"]["applications"]
+
+
+def test_bulk_applied_creates_unbound_application_without_draft():
+    job = _create_job(title="No Draft Applied")
+    body = _bulk([job["job_id"]], "applied", expected_status="draft")
+    assert body["updated"] == 1
+
+    application = _application(job["job_id"])
+    assert application is not None
+    assert application["version_id"] is None
+    assert application["final_draft_version"] == 0
+    assert application["draft_sha256"] == ""
+    assert application["status"] == "applied"
+    assert application["applied_at"]
+    assert _funnel_applications() == 1
+
+
+def test_bulk_applied_binds_the_saved_final_draft():
+    job = _create_job(title="Draft Bound Applied")
+    saved = _save_draft(job["job_id"])
+    _bulk([job["job_id"]], "applied", expected_status="draft")
+
+    application = _application(job["job_id"])
+    assert application["version_id"] == saved["version_id"]
+    assert application["final_draft_version"] == 1
+    assert application["draft_sha256"] == saved["sha256"]
+
+
+def test_bulk_interview_and_offer_update_the_same_application():
+    job = _create_job(title="Funnel Progress")
+    _bulk([job["job_id"]], "applied", expected_status="draft")
+    _bulk([job["job_id"]], "interview", expected_status="applied")
+    assert _application(job["job_id"])["status"] == "interview"
+
+    _bulk([job["job_id"]], "offer", expected_status="interview")
+    application = _application(job["job_id"])
+    assert application["status"] == "offer"
+    assert _funnel_applications() == 1  # updated, never duplicated
+
+
+def test_bulk_direct_interview_creates_the_application():
+    """A skipped stage still proves a delivery, so the funnel keeps up."""
+    job = _create_job(title="Direct Interview")
+    _bulk([job["job_id"]], "interview", expected_status="draft")
+
+    application = _application(job["job_id"])
+    assert application is not None
+    assert application["status"] == "interview"
+    assert _stored_status(job["job_id"]) == "interview"
+
+
+def test_bulk_withdrawn_updates_existing_but_never_creates():
+    delivered = _create_job(title="Delivered Then Dropped")
+    never = _create_job(title="Never Delivered")
+    _bulk([delivered["job_id"]], "applied", expected_status="draft")
+    _bulk([delivered["job_id"]], "withdrawn", expected_status="applied")
+    _bulk([never["job_id"]], "withdrawn", expected_status="draft")
+
+    assert _application(delivered["job_id"])["status"] == "withdrawn"
+    assert _application(never["job_id"]) is None
+    assert _funnel_applications() == 1
+
+
+def test_bulk_idempotency_replay_does_not_rewrite_the_application():
+    job = _create_job(title="Replay Applied")
+    key = "kanban-apply-once"
+
+    first = _bulk(
+        [job["job_id"]], "applied", expected_status="draft", idempotency_key=key
+    )
+    first_application = _application(job["job_id"])
+    replay = _bulk(
+        [job["job_id"]], "applied", expected_status="draft", idempotency_key=key
+    )
+
+    assert replay == first
+    assert _application(job["job_id"]) == first_application
+    assert _funnel_applications() == 1
+
+
+def test_funnel_matches_board_applied_and_beyond():
+    """AC4: funnel 投递数与看板「已投递及以后」岗位数同口径。"""
+    applied = _create_job(title="A Applied")
+    interviewed = _create_job(title="B Interviewed")
+    dropped_after_apply = _create_job(title="C Dropped After Apply")
+    dropped_never = _create_job(title="D Dropped Never Applied")
+
+    _bulk([applied["job_id"]], "applied", expected_status="draft")
+    _bulk([interviewed["job_id"]], "interview", expected_status="draft")
+    _bulk([dropped_after_apply["job_id"]], "applied", expected_status="draft")
+    _bulk(
+        [dropped_after_apply["job_id"]],
+        "withdrawn",
+        expected_status="applied",
+    )
+    _bulk([dropped_never["job_id"]], "withdrawn", expected_status="draft")
+
+    jobs = client.get("/api/jobs", headers=_auth_headers()).json()
+    board_applied_and_beyond = [
+        job
+        for job in jobs
+        if canonical_status(job["status"]) in ("applied", "interview", "offer")
+        or (
+            canonical_status(job["status"]) == "withdrawn"
+            and (job.get("applied_at") or "").strip()
+        )
+    ]
+    assert len(board_applied_and_beyond) == 3
+    assert _funnel_applications() == len(board_applied_and_beyond)

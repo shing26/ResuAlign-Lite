@@ -838,16 +838,19 @@ async def update_library_job(job_id: str, req: JobUpdateRequest, request: Reques
     if job is None:
         raise HTTPException(status_code=404, detail='Job not found')
     # ADR-0067：旧「记录投递」按钮仍走 PATCH 写 applied_at/status，这里同步到
-    # 投递事实源（绑定当前定稿版本）；没有定稿时静默跳过，保持旧行为可用。
+    # 投递事实源（绑定当前定稿版本；没有定稿时如实记 unbound 证据）。事实源
+    # 写失败必须让请求失败，不能向用户显示「已投递」而漏斗里没有这条记录。
     applied_at = timeline.get('applied_at')
     wants_applied = req.status in ('applied', '已投递') or bool(applied_at)
     if wants_applied:
         try:
-            context._jobs.upsert_job_application(
+            application = context._jobs.upsert_job_application(
                 user['user_id'], job_id, applied_at=applied_at or None
             )
-        except context.UserStoreError:
-            logger.info('application sync skipped (no final draft): %s', job_id)
+        except context.UserStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if application is None:
+            raise HTTPException(status_code=404, detail='Job not found')
     return job
 
 @router.delete('/api/jobs/{job_id}', status_code=204)
