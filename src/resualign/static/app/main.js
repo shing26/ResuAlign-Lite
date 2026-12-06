@@ -16,6 +16,7 @@ import {
   jobStatusLabel,
   jobStatusRank,
   normalizeVocabulary,
+  openLoginModal,
   renderBatchResults,
   refreshOptimizePanel,
   renderDiagnosisError,
@@ -244,6 +245,36 @@ function refreshHeaderMeta() {
   const subtitleNode = $("#page-subtitle");
   if (titleNode) titleNode.textContent = title;
   if (subtitleNode) subtitleNode.textContent = subtitle;
+}
+
+/* 认证模式（RESUALIGN_PERSONAL_MODE=0）的顶栏登入/登出入口。
+ * index.html 不属于本票允许改动范围，因此控件由 main.js 注入顶栏右侧：
+ * - 有 token：显示当前账号 + 登出；
+ * - 无 token 且 state.personal=false（部署要求登录）：显示登录；
+ * - 个人模式（state.personal=true、无 token）：不渲染任何控件，匿名体验不变。 */
+let currentUser = null;
+
+function syncAuthControls() {
+  const host = $(".topbar-actions__right");
+  if (!host) return;
+  let slot = host.querySelector("[data-auth-controls]");
+  if (!slot) {
+    slot = document.createElement("span");
+    slot.className = "row";
+    slot.dataset.authControls = "";
+    host.prepend(slot);
+  }
+  const loggedIn = Boolean(state.token);
+  const show = loggedIn || state.personal === false;
+  slot.hidden = !show;
+  if (!show) {
+    slot.innerHTML = "";
+    return;
+  }
+  const email = currentUser && currentUser.email ? String(currentUser.email) : "";
+  slot.innerHTML = `
+    ${email ? `<span class="small muted truncate" title="${esc(email)}">${esc(email)}</span>` : ""}
+    <button class="btn btn-ghost btn-sm" type="button" data-action="${loggedIn ? "logout" : "open-login"}">${loggedIn ? "登出" : "登录"}</button>`;
 }
 
 /* J10（审计 2026-10-22）：侧栏「岗位库」徽标此前写的是「这一次列表请求返回了
@@ -3208,6 +3239,29 @@ const actions = {
       batchAlignSubmitting = false;
     }
   },
+  "open-login": () => openLoginModal(),
+  /* 认证模式登出：先尽力吊销服务端 token（失败也清本地，避免卡在「看似
+   * 已登录」的状态），再重新探测当前部署是否匿名开放，最后重绘当前路由。
+   * 认证模式会落「未登录」错误态并弹登录框；个人模式则照常加载。 */
+  logout: async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* 吊销失败不回滚本地登出。 */
+    }
+    state.token = "";
+    currentUser = null;
+    localStorage.removeItem("resualign_token");
+    try {
+      await api("/api/auth/me");
+      state.personal = true;
+    } catch {
+      state.personal = false;
+    }
+    toast("已退出登录", "success");
+    syncAuthControls();
+    await render();
+  },
   "toggle-theme": () => toggleTheme(),
   /* 网申结构化档案：生成 / 编辑（简历中心档案页侧栏卡）。 */
   "profile-extract": async (button) => {
@@ -4311,9 +4365,11 @@ async function handleForm(formName, data, form) {
       const body = await response.json();
       if (!response.ok) throw new Error(body.detail || "登录失败");
       state.token = body.token;
+      currentUser = body.user || null;
       localStorage.setItem("resualign_token", body.token);
       state.personal = false;
       closeModal();
+      syncAuthControls();
       toast("登录成功", "success");
       render();
       break;
@@ -4725,11 +4781,16 @@ async function boot() {
     }
   });
   try {
-    await api("/api/auth/me");
-    state.personal = true;
+    currentUser = (await api("/api/auth/me")) || null;
+    /* 有 token 时 me 成功只说明「会话有效」，不能据此认定是个人模式；
+     * 个人模式的定义是「没有 token 也能访问」。personal=false 让后续 401
+     * 仍走登录引导，而不是被当成个人模式静默吞掉。 */
+    state.personal = !state.token;
   } catch {
+    currentUser = null;
     state.personal = false;
   }
+  syncAuthControls();
   let jobsPopstateHandled = false;
   window.addEventListener("popstate", () => {
     const next = parseHash();

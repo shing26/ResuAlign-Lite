@@ -52,6 +52,37 @@ function syncRailFunnel(kpi) {
   root.hidden = false;
 }
 
+/* 认证模式（RESUALIGN_PERSONAL_MODE=0）下 401 必须显式落错误态：之前这里
+ * 用裸 fetch，401 时 payload 保持 defaults，页面把「没登录」画成「全 0 没数据」。
+ * state.personal 为 false 表示当前部署要求登录；个人模式不会走到这里。 */
+function isAuthFailure(error) {
+  return Boolean(error && error.status === 401 && !state.personal);
+}
+
+function renderDashboardError(container, error) {
+  const auth = isAuthFailure(error);
+  const reason = error && error.message ? String(error.message) : "未知错误";
+  container.innerHTML = `
+    <div class="view view-scroll dashboard-view">
+      <div class="panel main-pane" ${auth ? "data-dashboard-auth-error" : "data-dashboard-load-error"} role="alert">
+        <div class="panel-head">
+          <div>
+            <h2>${auth ? "未登录或无权限" : "驾驶舱数据加载失败"}</h2>
+            <p>${auth ? "当前部署要求登录后访问，驾驶舱没有可展示的真实数据。" : "读取驾驶舱数据时出错；这里不是空数据，而是尚未加载成功。"}</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="muted small">${auth ? "登录成功后本页会自动重新加载。" : esc(reason)}</p>
+          <div class="row">
+            ${auth
+              ? '<button class="btn btn-primary btn-sm" type="button" data-action="open-login">登录</button>'
+              : '<button class="btn btn-primary btn-sm" type="button" data-action="reload">重试</button>'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 export async function renderDashboard(container) {
   const defaults = {
     kpi: {
@@ -70,18 +101,20 @@ export async function renderDashboard(container) {
   let jobs = [];
   let resumes = [];
   try {
-    const [dashboardResponse, jobsResponse, resumesResponse] = await Promise.all([
-      fetch("/api/dashboard"),
-      fetch("/api/jobs?limit=500"),
-      fetch("/api/master-resumes"),
+    /* AC1：受保护接口统一走 api()——带 Bearer、401 弹登录框、错误带 status。
+     * 任一请求失败都不能退回 defaults 冒充空数据（AC2），直接落错误态。 */
+    const [dashboardData, jobsData, resumesData] = await Promise.all([
+      api("/api/dashboard"),
+      api("/api/jobs?limit=500"),
+      api("/api/master-resumes"),
     ]);
-    if (dashboardResponse.ok) {
-      payload = { ...defaults, ...(await dashboardResponse.json()) };
-    }
-    if (jobsResponse.ok) jobs = (await jobsResponse.json()) || [];
-    if (resumesResponse.ok) resumes = (await resumesResponse.json()) || [];
+    payload = { ...defaults, ...(dashboardData || {}) };
+    jobs = Array.isArray(jobsData) ? jobsData : [];
+    resumes = Array.isArray(resumesData) ? resumesData : [];
   } catch (error) {
-    console.warn("Dashboard fallback data", error);
+    console.warn("Dashboard load failed", error);
+    renderDashboardError(container, error);
+    return;
   }
 
   const kpi = { ...defaults.kpi, ...(payload.kpi || {}) };
