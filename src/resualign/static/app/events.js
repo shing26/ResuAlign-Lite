@@ -253,7 +253,11 @@ export async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers });
   if (response.status === 401 && !state.personal) {
     openLoginModal();
-    throw new Error("登录已过期，请重新登录");
+    /* 401 在进入通用 !ok 分支前就抛出；把 status 补上，调用方（驾驶舱/复盘）
+     * 才能把「未登录/无权限」和普通加载失败区分开，而不是把 401 当成空数据。 */
+    const error = new Error("登录已过期，请重新登录");
+    error.status = 401;
+    throw error;
   }
   if (!response.ok) {
     let detail = response.statusText;

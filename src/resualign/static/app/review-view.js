@@ -2,7 +2,7 @@
    全部数据来自 GET /api/review 的确定性聚合（零 LLM）。复盘不是新状态机：
    它消费既有时间线字段（applied_at / next_step_due_at / deadline /
    application_result），只做只读呈现。 */
-import { alignmentStatusLabel, esc, jobStatusLabel, state, toast } from "./events.js";
+import { alignmentStatusLabel, api, esc, jobStatusLabel, state, toast } from "./events.js";
 import { APPLICATION_RESULT_LABELS } from "./format.js";
 
 function escAttr(value) {
@@ -190,28 +190,58 @@ export function quickAnnotateHtml(rows, totalCount) {
     </div>`;
 }
 
+/* 认证模式（RESUALIGN_PERSONAL_MODE=0）下 401 不能只显示「暂不可用」：
+ * 必须给出「未登录/无权限」结论和登录入口，否则用户只会以为服务坏了。
+ * state.personal 为 false 表示当前部署要求登录。 */
+function isAuthFailure(error) {
+  return Boolean(error && error.status === 401 && !state.personal);
+}
+
+function reviewErrorHtml(error) {
+  const auth = isAuthFailure(error);
+  const reason = error && error.message ? String(error.message) : "未知错误";
+  return `
+    <div class="view view-scroll view--dense">
+      <div class="panel main-pane" ${auth ? "data-review-auth-error" : "data-review-load-error"} role="alert">
+        <div class="panel-head">
+          <div>
+            <h2>投递复盘</h2>
+            <p>${auth ? "未登录或无权限" : "复盘数据加载失败"}</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="muted small">${auth ? "当前部署要求登录后查看复盘数据；登录成功后本页会自动重新加载。" : esc(reason)}</p>
+          <div class="row">
+            ${auth
+              ? '<button class="btn btn-primary btn-sm" type="button" data-action="open-login">登录</button>'
+              : '<button class="btn btn-primary btn-sm" type="button" data-action="reload">重试</button>'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 export async function renderReviewView(container) {
   let payload = null;
   let jobs = [];
   try {
-    const [reviewResponse, jobsResponse] = await Promise.all([
-      fetch("/api/review"),
-      fetch("/api/jobs?limit=500"),
+    /* AC1：复盘的两个受保护接口同样走 api()（带 Bearer / 401 弹登录框）。 */
+    const [reviewData, jobsData] = await Promise.all([
+      api("/api/review"),
+      api("/api/jobs?limit=500"),
     ]);
-    if (reviewResponse.ok) payload = await reviewResponse.json();
-    if (jobsResponse.ok) jobs = (await jobsResponse.json()) || [];
+    payload = reviewData || null;
+    jobs = Array.isArray(jobsData) ? jobsData : [];
   } catch (error) {
     console.warn("Review fetch failed", error);
+    container.innerHTML = reviewErrorHtml(error);
+    return;
   }
 
   if (!payload) {
-    container.innerHTML = `
-      <div class="view view-scroll view--dense">
-        <div class="panel main-pane">
-          <div class="panel-head"><div><h2>投递复盘</h2><p>聚合数据暂不可用</p></div></div>
-          <div class="panel-body muted small">复盘数据加载失败，请确认服务可用后刷新。</div>
-        </div>
-      </div>`;
+    container.innerHTML = reviewErrorHtml(
+      new Error("复盘接口没有返回数据，请稍后重试。"),
+    );
     return;
   }
 
@@ -302,18 +332,11 @@ export async function renderReviewView(container) {
       if (!jobId) return;
       select.disabled = true;
       try {
-        const response = await fetch(
-          `/api/jobs/${encodeURIComponent(jobId)}`,
-          {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ application_result: select.value }),
-          },
-        );
-        if (!response.ok) {
-          const detail = await response.json().catch(() => ({}));
-          throw new Error(detail.detail || `标注失败（HTTP ${response.status}）`);
-        }
+        /* AC1：标注 PATCH 也走 api()，认证模式下带 Bearer；401 由 api() 弹登录框。 */
+        await api(`/api/jobs/${encodeURIComponent(jobId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ application_result: select.value }),
+        });
         toast("投递结果已标注", "success");
         renderReviewView(container);
       } catch (error) {
