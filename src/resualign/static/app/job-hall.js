@@ -69,6 +69,18 @@ const LIST_PAGE = 50;
 const BOARD_PAGE = 20;
 /* Server-side list cap (`GET /api/jobs` clamps limit to 500). */
 const LIST_FETCH_LIMIT = 500;
+/* Typing must not fire one request per keystroke, but it is still a server
+ * query (B3): debounce only collapses the burst into the latest keyword. */
+const SEARCH_DEBOUNCE_MS = 250;
+
+/* Sorts the jobs API understands server-side. The other two (salary/deadline)
+ * stay client-side over the fetched page; the request signature treats them
+ * as the API fallback so they never fake a server filter. */
+const SERVER_SORTS = new Set([
+  "updated_at_desc",
+  "match_score_desc",
+  "match_score_asc",
+]);
 
 /* 看板 chip 与职位页分组条共用这组键（ADR-0069：全页只有一个筛选来源）。
  * 旧键 pending/aligned/final 已删除且不保留别名：aligned 曾把「已定稿」与
@@ -108,8 +120,13 @@ const hall = {
   boardLimit: BOARD_PAGE,
   vocabulary: null,
   laneJobs: null,
-  laneKey: null,
+  /* Query signature of `laneJobs` and of the first-page `hall.jobs` fetch.
+   * A filter edit only repaints when the current signature is already loaded;
+   * otherwise it must hit the server (B3 AC2). */
+  laneQuery: null,
+  jobsQuery: null,
   laneToken: 0,
+  searchTimer: null,
   selectedId: null,
   detailOpen: false,
   detailPushed: false,
@@ -1306,9 +1323,7 @@ function paintList(visible) {
   const sub = hall.root.querySelector("[data-jh-list-sub]");
   const count = hall.root.querySelector("[data-jh-result-count]");
   if (count) {
-    const laneActive =
-      hall.laneKey != null && hall.laneKey === hall.filters.work_status;
-    count.textContent = resultCountLabel(visible.length, laneActive);
+    count.textContent = resultCountLabel(visible.length, serverResultsActive());
   }
   if (title) {
     title.textContent = hall.filters.audience === "all"
@@ -1404,14 +1419,36 @@ function resultCountLabel(visibleCount, laneActive) {
   return label;
 }
 
+/* Signature of every filter the jobs API understands. Client-only filters
+ * (audience/salary/match/saved/recent) are deliberately excluded: changing
+ * them only narrows the already-correct server superset in memory. */
+function serverQuerySignature(advance) {
+  return JSON.stringify({
+    advance: advance && advance !== "all" ? advance : "",
+    sort: SERVER_SORTS.has(hall.sort) ? hall.sort : "updated_at_desc",
+    search: hall.filters.query || "",
+    job_function: hall.filters.jobFunction || "",
+    seniority: hall.filters.seniority || "",
+    status: hall.filters.status || "",
+  });
+}
+
+/* True when the visible list is the server response for the current query. */
+function serverResultsActive() {
+  return (
+    Array.isArray(hall.laneJobs) &&
+    hall.laneQuery != null &&
+    hall.laneQuery === serverQuerySignature(hall.filters.work_status)
+  );
+}
+
 function paintResults() {
   if (!hall.root) return;
-  /* A lane comes from the server so rows beyond the first 500 still show
-   * (AC 7b). Metrics keep reading hall.jobs below (AC 7c). */
-  const laneActive =
-    hall.laneKey != null && hall.laneKey === hall.filters.work_status;
-  const source =
-    laneActive && Array.isArray(hall.laneJobs) ? hall.laneJobs : hall.jobs;
+  /* A server query (lane, status, search, sort…) comes back whole so rows
+   * beyond the first 500 still show (AC 7b). Metrics keep reading hall.jobs
+   * below (AC 7c). */
+  const laneActive = serverResultsActive();
+  const source = laneActive ? hall.laneJobs : hall.jobs;
   const visible = sortHallJobs(
     filterHallJobs(source, hall.filters, hall.saved),
     hall.sort,
@@ -1536,6 +1573,22 @@ function writeJobsHash({
   if (hall.filters.work_status && hall.filters.work_status !== "all") {
     params.set("advance", hall.filters.work_status);
   }
+  /* B3 AC1/AC3：筛选也要进 URL。只写 job/view/advance 会让选中岗位或切视图
+   * 时丢掉 status，后退/刷新就落到另一个列表。这里只写 handleRoute 能解析
+   * 的键（服务端筛选 + audience + sort）。 */
+  if (hall.filters.status) params.set("status", hall.filters.status);
+  if (hall.filters.query) params.set("search", hall.filters.query);
+  if (hall.filters.jobFunction) {
+    params.set("job_function", hall.filters.jobFunction);
+  }
+  if (hall.filters.seniority) params.set("seniority", hall.filters.seniority);
+  if (hall.filters.city) params.set("city", hall.filters.city);
+  if (hall.filters.audience && hall.filters.audience !== "all") {
+    params.set("audience", hall.filters.audience);
+  }
+  if (hall.sort && hall.sort !== "match_score_desc") {
+    params.set("sort", hall.sort);
+  }
   const query = params.toString();
   const nextHash = `#/jobs${query ? `?${query}` : ""}`;
   const nextState = {
@@ -1634,7 +1687,7 @@ export function syncJobHallFromHash() {
     state.filters.work_status = nextLane;
     paintFilterCount();
     hall.listLimit = LIST_PAGE;
-    void loadLane(nextLane).then(done);
+    void applyFilterQuery().then(done);
   };
   if (nextView !== hall.view) {
     writeJobsViewMode(nextView);
@@ -1808,10 +1861,14 @@ async function rescoreJob(jobId, button) {
 }
 
 function resetFilters() {
+  if (hall.searchTimer != null) {
+    clearTimeout(hall.searchTimer);
+    hall.searchTimer = null;
+  }
   hall.filters = { ...EMPTY_FILTERS };
   hall.laneToken += 1;
   hall.laneJobs = null;
-  hall.laneKey = null;
+  hall.laneQuery = null;
   hall.sort = "match_score_desc";
   state.filters = {
     ...state.filters,
@@ -1831,7 +1888,9 @@ function resetFilters() {
   hall.boardLimit = BOARD_PAGE;
   hall.listLimit = LIST_PAGE;
   writeJobsHash({ jobId: null });
-  void renderShell();
+  /* 重置 = 清空条件 + 重新拉取全库（AC2）：只重画会把上一轮的服务端子集
+   * （例如深链 status=applied 拉回来的那 2 行）当成全库。 */
+  void renderShell().then(() => applyFilterQuery({ force: true }));
 }
 
 function syncStateFilters() {
@@ -1905,7 +1964,7 @@ function bindEvents(root) {
       hall.listLimit = LIST_PAGE;
       hall.boardLimit = BOARD_PAGE;
       writeJobsHash({ jobId: null });
-      void loadLane(key);
+      void applyFilterQuery();
       return;
     }
     const boardMore = target.closest("[data-jh-board-more]");
@@ -1945,7 +2004,8 @@ function bindEvents(root) {
       syncStateFilters();
       paintAudience();
       hall.listLimit = LIST_PAGE;
-      paintResults();
+      writeJobsHash();
+      void applyFilterQuery();
       return;
     }
     const quick = target.closest("[data-jh-quick]");
@@ -2021,7 +2081,11 @@ function bindEvents(root) {
     syncStateFilters();
     paintFilterCount();
     hall.listLimit = LIST_PAGE;
+    writeJobsHash();
+    /* Paint the local narrowing immediately; the debounced request replaces
+     * it with the server's answer for the keyword (AC2). */
     schedulePaintResults();
+    scheduleFilterReload();
   });
 
   root.addEventListener("change", (event) => {
@@ -2034,7 +2098,8 @@ function bindEvents(root) {
       paintFilterCount();
       hall.listLimit = LIST_PAGE;
       hall.boardLimit = BOARD_PAGE;
-      paintResults();
+      writeJobsHash();
+      void applyFilterQuery();
       return;
     }
     if (target.matches("[data-jh-sort]")) {
@@ -2042,7 +2107,8 @@ function bindEvents(root) {
       syncStateFilters();
       hall.listLimit = LIST_PAGE;
       hall.boardLimit = BOARD_PAGE;
-      paintResults();
+      writeJobsHash();
+      void applyFilterQuery();
       return;
     }
     if (target.matches("[data-jh-status]")) {
@@ -2072,12 +2138,6 @@ function bindEvents(root) {
   });
 }
 
-const SERVER_SORTS = new Set([
-  "updated_at_desc",
-  "match_score_desc",
-  "match_score_asc",
-]);
-
 /* The first load carries the server-supported deep-link filters so a shared
  * #/jobs?status=applied&sort=... link yields the same page. `advance` is empty
  * on the first load so metric cards stay library-wide; a lane switch passes
@@ -2092,36 +2152,69 @@ function jobsRequestUrl(advance = "") {
   });
 }
 
-/* AC 7/7b: a lane is a server-side filter, not a scan of the loaded page.
- * `hall.jobs` stays untouched (AC 7c) and only feeds the metric cards. */
-async function loadLane(key = hall.filters.work_status) {
-  if (!key || key === "all") {
+/* AC2/AC3（#B3）：筛选变化必须重新问服务端，而不是在上一轮的服务端子集里
+ * 重画。结果先进 `laneJobs`（可见列表），`hall.jobs` 继续承担指标/选项的
+ * 全库口径；当请求本身不带任何服务端筛选时，它同时就是全库页，顺手刷新
+ * `hall.jobs`。`force` 用于「重置筛选」：明确要求重新拉取全库，即使内存里
+ * 已有一份同签名的结果。 */
+async function applyFilterQuery({ force = false } = {}) {
+  if (hall.searchTimer != null) {
+    clearTimeout(hall.searchTimer);
+    hall.searchTimer = null;
+  }
+  const advance = hall.filters.work_status;
+  const signature = serverQuerySignature(advance);
+  const isLibraryPage = signature === serverQuerySignature("");
+
+  if (!force && signature === hall.jobsQuery) {
+    /* The first-page fetch already satisfies this query (e.g. 全部 + no
+     * filters): reuse it instead of paying for an identical request. */
     hall.laneToken += 1;
     hall.laneJobs = null;
-    hall.laneKey = null;
+    hall.laneQuery = null;
     paintResults();
     return;
   }
-  if (hall.laneKey === key && Array.isArray(hall.laneJobs)) {
+  if (!force && signature === hall.laneQuery && Array.isArray(hall.laneJobs)) {
     paintResults();
     return;
   }
+
   const token = ++hall.laneToken;
-  hall.laneKey = key;
+  hall.laneQuery = signature;
   hall.laneJobs = null;
   paintResults();
   let rows;
   try {
-    rows = await api(jobsRequestUrl(key));
+    rows = await api(jobsRequestUrl(advance));
   } catch (error) {
-    if (token !== hall.laneToken || hall.filters.work_status !== key) return;
+    if (token !== hall.laneToken) return;
+    hall.laneQuery = null;
     toast(error.message || "筛选岗位失败，请重试。", "error");
     paintResults();
     return;
   }
-  if (token !== hall.laneToken || hall.filters.work_status !== key) return;
-  hall.laneJobs = Array.isArray(rows) ? rows : [];
+  if (token !== hall.laneToken) return;
+  if (isLibraryPage) {
+    hall.jobs = Array.isArray(rows) ? rows : [];
+    state.jobs = hall.jobs;
+    hall.jobsQuery = signature;
+    hall.laneJobs = null;
+    hall.laneQuery = null;
+  } else {
+    hall.laneJobs = Array.isArray(rows) ? rows : [];
+  }
   paintResults();
+}
+
+/* Typing is a server query too (AC2), but one request per keystroke is
+ * wasteful: debounce the burst into the latest keyword. */
+function scheduleFilterReload() {
+  if (hall.searchTimer != null) clearTimeout(hall.searchTimer);
+  hall.searchTimer = setTimeout(() => {
+    hall.searchTimer = null;
+    void applyFilterQuery();
+  }, SEARCH_DEBOUNCE_MS);
 }
 
 export async function renderJobHall(app, options = {}) {
@@ -2133,7 +2226,12 @@ export async function renderJobHall(app, options = {}) {
   hall.error = "";
   hall.laneToken += 1;
   hall.laneJobs = null;
-  hall.laneKey = null;
+  hall.laneQuery = null;
+  hall.jobsQuery = null;
+  if (hall.searchTimer != null) {
+    clearTimeout(hall.searchTimer);
+    hall.searchTimer = null;
+  }
   const hashQuery = new URLSearchParams(
     String(window.location.hash || "").split("?")[1] || "",
   );
@@ -2176,6 +2274,9 @@ export async function renderJobHall(app, options = {}) {
     return;
   }
   hall.jobs = Array.isArray(jobsResult.value) ? jobsResult.value : [];
+  /* Remember exactly which query produced the first page: filter edits that
+   * map to the same signature can reuse it instead of refetching. */
+  hall.jobsQuery = serverQuerySignature("");
   state.jobs = hall.jobs;
   hall.vocabulary = null;
   hall.dashboard = null;
@@ -2195,10 +2296,10 @@ export async function renderJobHall(app, options = {}) {
   );
 
   await renderShell();
-  /* Deep link: the first fetch stays unfiltered for the metric cards, then
-   * the lane is resolved server-side (AC 7). */
+  /* Deep link: resolve the lane server-side (AC 7 / B3). applyFilterQuery
+   * reuses the first page when the signature already matches. */
   if (hall.filters.work_status && hall.filters.work_status !== "all") {
-    void loadLane(hall.filters.work_status);
+    void applyFilterQuery();
   }
   if (
     hall.selectedId &&
