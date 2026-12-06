@@ -142,5 +142,8 @@ test_job_applications_api.py:262: AttributeError: ... has no attribute 'sync_job
 - `node tests/frontend/imports-check.mjs` → `import graph OK`；全部 `static/app/*.js` ESM syntax check 通过。
 - `ruff check src/ tests/ benchmarks/ run.py` → `All checks passed!`。
 - 本机全量 `PYTHONPATH=src python -m pytest tests/ -q` → `1494 passed, 7 skipped in 439.84s`（exit 0）。
-- **CI**：整改前实现 SHA `85d6802` 曾全绿（1490 passed / 覆盖率 89.31% / 前端 713）；
-  整改后最终 SHA 的 CI 结果见 PR #220 最新 run。
+- **CI（实现 SHA `72c3296`，PR #220）全绿**：Stage 1 `1494 passed, 7 skipped`，
+  总覆盖率 **89.33%**（门槛 85%），前端 `# tests 713 / # pass 713 / # fail 0`；
+  Stage 2 benchmark / Stage 3 Playwright / Stage 4 cold start / Stage 5 css budget /
+  Stage 6 visual snapshots 全部 `pass`。（整改前 SHA `85d6802` 也曾全绿：
+  1490 passed / 89.31% / 713。）
