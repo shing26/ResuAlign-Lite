@@ -220,7 +220,7 @@ function statusTone(status) {
   const canonical = canonicalJobStatus(status);
   if (canonical === "offer") return "success";
   if (canonical === "interview") return "info";
-  if (canonical === "withdrawn") return "danger";
+  if (canonical === "withdrawn" || canonical === "rejected") return "danger";
   if (canonical === "applied") return "accent";
   return "neutral";
 }
@@ -1080,7 +1080,11 @@ function alignmentCtaHtml(job, canonical) {
         job.job_id,
       )}">${icon("check", 16)} 标记已投递</button>`;
   }
-  if (canonical === "offer" || canonical === "withdrawn") {
+  if (
+    canonical === "offer" ||
+    canonical === "withdrawn" ||
+    canonical === "rejected"
+  ) {
     return `<button type="button" class="btn btn-primary" data-action="open-optimizer" data-id="${esc(
       job.job_id,
     )}">${icon("columns", 16)} 查看定稿</button>`;
@@ -1749,7 +1753,11 @@ function replaceJob(updated, fallback) {
 
 function isTerminalStatus(status) {
   const canonical = canonicalJobStatus(status);
-  return canonical === "offer" || canonical === "withdrawn";
+  return (
+    canonical === "offer" ||
+    canonical === "withdrawn" ||
+    canonical === "rejected"
+  );
 }
 
 async function patchStatus(job, status, extra = {}) {

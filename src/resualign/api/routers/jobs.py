@@ -844,7 +844,7 @@ async def update_library_job(job_id: str, req: JobUpdateRequest, request: Reques
     # 没有这条记录。
     applied_at = timeline.get('applied_at')
     target_status = canonical_status(req.status) if req.status else ''
-    post_delivery = ('applied', 'interview', 'offer', 'withdrawn')
+    post_delivery = ('applied', 'interview', 'offer', 'withdrawn', 'rejected')
     if target_status in post_delivery:
         sync_status = target_status
     elif applied_at and not target_status:
@@ -866,8 +866,9 @@ async def update_library_job(job_id: str, req: JobUpdateRequest, request: Reques
                 )
         except context.UserStoreError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        # withdrawn 对从未投递的岗位是合法的 no-op；其余状态必须拿到事实源行。
-        if application is None and sync_status != 'withdrawn':
+        # withdrawn/rejected 对从未投递的岗位是合法的 no-op；其余状态必须拿到
+        # 事实源行（B6-RA：拒信与放弃一样只更新已存在的 application）。
+        if application is None and sync_status not in ('withdrawn', 'rejected'):
             raise HTTPException(status_code=404, detail='Job not found')
     return job
 

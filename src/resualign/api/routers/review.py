@@ -26,7 +26,7 @@ from ..schemas import (
 router = APIRouter()
 
 # 复盘关注"投递后仍在推进"的岗位：已投递/面试中才算停滞或待跟进；
-# offer/withdrawn 是终局，不进行动清单。
+# offer/withdrawn/rejected 是终局，不进行动清单。
 _ACTIONABLE_STATUSES = frozenset({"applied", "interview"})
 _STALE_DAYS = 7
 _DUE_SOON_DAYS = 7

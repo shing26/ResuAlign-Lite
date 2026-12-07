@@ -32,9 +32,18 @@ JOB_STATUSES = (
     "面试中",
     "已拿Offer",
     "放弃",
+    "拒信",
 )
 
-JOB_STATUSES_CANONICAL = ("draft", "applied", "interview", "offer", "withdrawn")
+# B6-RA: rejected is its own terminal outcome, not a flavour of withdrawn.
+JOB_STATUSES_CANONICAL = (
+    "draft",
+    "applied",
+    "interview",
+    "offer",
+    "withdrawn",
+    "rejected",
+)
 
 _JOB_STATUS_ALIASES = {
     "未投递": "draft",
@@ -42,6 +51,7 @@ _JOB_STATUS_ALIASES = {
     "面试中": "interview",
     "已拿Offer": "offer",
     "放弃": "withdrawn",
+    "拒信": "rejected",
 }
 
 _STATUS_LABELS = {

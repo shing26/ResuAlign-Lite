@@ -166,6 +166,33 @@ def test_withdrawn_explicit_empty_clears_rejected_at():
     assert fields["rejected_at"] == ""
 
 
+def test_rejected_keeps_history_and_clears_followups():
+    """B6-RA: 拒信 shares the closing-date field but not the withdrawn status."""
+    current = _job(
+        "interview",
+        applied_at="2026-08-10",
+        next_step="三面",
+        next_step_due_at="2026-08-22T09:00:00Z",
+        interview_stage="三面",
+    )
+    fields = status_lifecycle_fields(current, "rejected", today=TODAY)
+    assert fields["rejected_at"] == TODAY
+    assert fields["next_step"] == ""
+    assert fields["next_step_due_at"] == ""
+    assert fields["interview_stage"] == ""
+    assert "applied_at" not in fields
+
+
+def test_rejected_uses_explicit_rejected_at():
+    fields = status_lifecycle_fields(
+        _job("applied"),
+        "rejected",
+        today=TODAY,
+        provided={"rejected_at": "2026-08-12"},
+    )
+    assert fields["rejected_at"] == "2026-08-12"
+
+
 def test_backward_to_draft_clears_all_stage_fields():
     current = _job(
         "offer",
@@ -199,6 +226,9 @@ def test_forward_transitions_are_allowed():
     assert can_transition_status("interview", "offer")
     assert can_transition_status("interview", "withdrawn")
     assert can_transition_status("offer", "withdrawn")
+    # B6-RA: 拒信 is a delivery outcome reachable after applying/interview.
+    assert can_transition_status("applied", "rejected")
+    assert can_transition_status("interview", "rejected")
 
 
 def test_skip_transitions_are_allowed():
@@ -219,6 +249,10 @@ def test_backward_transitions_are_rejected():
     assert not can_transition_status("withdrawn", "interview")
     assert not can_transition_status("withdrawn", "applied")
     assert not can_transition_status("withdrawn", "draft")
+    # B6-RA: a never-delivered draft cannot be marked rejected.
+    assert not can_transition_status("draft", "rejected")
+    assert not can_transition_status("offer", "rejected")
+    assert not can_transition_status("withdrawn", "rejected")
 
 
 def test_self_transitions_are_allowed():
@@ -229,6 +263,7 @@ def test_self_transitions_are_allowed():
     assert can_transition_status("interview", "interview")
     assert can_transition_status("offer", "offer")
     assert can_transition_status("withdrawn", "withdrawn")
+    assert can_transition_status("rejected", "rejected")
 
 
 def test_terminal_statuses():
@@ -237,6 +272,7 @@ def test_terminal_statuses():
     assert not is_terminal_status("interview")
     assert is_terminal_status("offer")
     assert is_terminal_status("withdrawn")
+    assert is_terminal_status("rejected")
 
 def test_allowed_transition_targets():
     assert allowed_transition_targets("draft") == [
@@ -250,11 +286,13 @@ def test_allowed_transition_targets():
         "applied",
         "interview",
         "offer",
+        "rejected",
         "withdrawn",
     ]
     assert allowed_transition_targets("interview") == [
         "interview",
         "offer",
+        "rejected",
         "withdrawn",
     ]
     assert allowed_transition_targets("offer") == [
@@ -283,6 +321,7 @@ def test_validate_status_transition_allows_revive():
     validate_status_transition("offer", "applied", revive=True)
     validate_status_transition("withdrawn", "interview", revive=True)
     validate_status_transition("withdrawn", "draft", revive=True)
+    validate_status_transition("rejected", "applied", revive=True)
 
 
 def test_validate_status_transition_revive_still_rejects_non_terminal_backward():

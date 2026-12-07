@@ -208,6 +208,25 @@ def test_dashboard_kpi_uses_historical_peak_for_withdrawn_jobs():
     assert kpi["declined"] == 2
 
 
+def test_dashboard_rejected_is_not_counted_as_declined():
+    """B6-RA: 拒信 is not 放弃; it still proves an application happened."""
+    tenant = _tenant_id()
+    _create_job(
+        tenant,
+        title="Rejected",
+        jd_text="Rejected role text.",
+        status="拒信",
+        applied_at="2026-08-01",
+    )
+
+    kpi = client.get(
+        "/api/dashboard", headers=_auth_headers()
+    ).json()["kpi"]
+    assert kpi["jobs"] == 1
+    assert kpi["applied"] == 1
+    assert kpi["declined"] == 0
+
+
 def test_dashboard_skill_gaps_frequency_and_order():
     tenant = _tenant_id()
     _create_job(

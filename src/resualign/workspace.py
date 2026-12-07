@@ -99,12 +99,12 @@ _APPLICATION_STATUS_ALIASES = {
     "面试中": "interview",
     "已拿Offer": "offer",
     "放弃": "withdrawn",
-    "rejected": "withdrawn",
+    "拒信": "rejected",
 }
 
 
 def application_status_canonical(status: str) -> str:
-    """Map a stored application status into the unified five-state model."""
+    """Map a stored application status into the unified state model."""
     value = str(status or "").strip()
     return _APPLICATION_STATUS_ALIASES.get(value, value)
 
@@ -1004,7 +1004,7 @@ _APPLICATION_TO_JOB_STATUS = {
     "applied": "已投递",
     "interview": "面试中",
     "offer": "已拿Offer",
-    "rejected": "放弃",
+    "rejected": "拒信",
     "withdrawn": "放弃",
 }
 

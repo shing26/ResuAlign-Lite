@@ -170,6 +170,8 @@ test("canonicalJobStatus maps aliases and passes through unknowns", () => {
   assert.equal(canonicalJobStatus("面试中"), "interview");
   assert.equal(canonicalJobStatus("已拿Offer"), "offer");
   assert.equal(canonicalJobStatus("放弃"), "withdrawn");
+  assert.equal(canonicalJobStatus("拒信"), "rejected");
+  assert.equal(canonicalJobStatus("rejected"), "rejected");
   assert.equal(canonicalJobStatus("applied"), "applied");
   assert.equal(canonicalJobStatus("自定义"), "自定义");
   assert.equal(canonicalJobStatus(null), "");
@@ -179,15 +181,18 @@ test("canonicalJobStatus maps aliases and passes through unknowns", () => {
 test("jobStatusLabel maps canonical back to Chinese label", () => {
   assert.equal(jobStatusLabel("draft"), "未投递");
   assert.equal(jobStatusLabel("未投递"), "未投递");
+  assert.equal(jobStatusLabel("拒信"), "拒信");
+  assert.equal(jobStatusLabel("rejected"), "拒信");
   assert.equal(jobStatusLabel("whatever"), "whatever");
 });
 
-test("jobStatusRank follows the five-column pipeline order", () => {
+test("jobStatusRank follows the pipeline order including rejected", () => {
   assert.equal(jobStatusRank("draft"), 0);
   assert.equal(jobStatusRank("已投递"), 1);
   assert.equal(jobStatusRank("interview"), 2);
   assert.equal(jobStatusRank("已拿Offer"), 3);
   assert.equal(jobStatusRank("withdrawn"), 4);
+  assert.equal(jobStatusRank("拒信"), 5);
   assert.equal(jobStatusRank("自定义"), -1);
 });
 
@@ -747,6 +752,17 @@ test("jobTerminalConfirmFormHtml renders withdrawn date and clears non-terminal"
     jobTerminalConfirmFormHtml({ job_id: "j3" }, "applied"),
     "",
   );
+});
+
+test("jobTerminalConfirmFormHtml renders the rejected (拒信) branch", () => {
+  const html = jobTerminalConfirmFormHtml(
+    { job_id: "j9", title: "数据工程师" },
+    "拒信",
+    { today: "2026-12-07" },
+  );
+  assert.match(html, /name="status" value="rejected"/);
+  assert.match(html, /拒信日期/);
+  assert.match(html, /type="date" name="rejected_at" value="2026-12-07"/);
 });
 
 test("jobEditFormHtml adds the reclassify secondary action", () => {
