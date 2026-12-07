@@ -252,6 +252,137 @@ def test_patch_withdrawn_never_creates_an_application():
     assert _funnel_applications() == 0
 
 
+def test_funnel_rejected_marks_job_rejected_not_withdrawn():
+    """B6-RA: 拒信 is its own projection, never 放弃."""
+    job = _job()
+    client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "rejected", "outcome_at": "2026-12-07"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "rejected"
+
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert job_now["status"] == "拒信"
+    assert job_now["status_label"] == "拒信"
+    assert canonical_status(job_now["status"]) == "rejected"
+
+    row = client.get("/api/analytics/application-funnel").json()["applications"][0]
+    assert row["status"] == "rejected"
+
+
+def test_funnel_withdrawn_keeps_job_withdrawn():
+    """The two terminal outcomes never share a label."""
+    job = _job()
+    client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "withdrawn", "outcome_at": "2026-12-07"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "withdrawn"
+
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert job_now["status"] == "放弃"
+    assert canonical_status(job_now["status"]) == "withdrawn"
+
+
+def test_patch_rejected_syncs_the_existing_application():
+    """PATCH 拒信 mirrors 放弃: update the fact source, never create one."""
+    job = _job()
+    assert (
+        client.patch(
+            "/api/jobs/" + job["job_id"], json={"status": "applied"}
+        ).status_code
+        == 200
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "拒信", "rejected_at": "2026-12-07"},
+    )
+    assert response.status_code == 200, response.text
+
+    application = _application(job["job_id"])
+    assert application.status_code == 200, application.text
+    assert application.json()["status"] == "rejected"
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "rejected"
+    assert job_now["rejected_at"] == "2026-12-07"
+    assert _funnel_applications() == 1
+
+
+def test_patch_rejected_on_draft_is_rejected_and_creates_nothing():
+    """draft → 拒信 has no delivery fact: 422, no application, status intact."""
+    job = _job()
+    response = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "拒信", "rejected_at": "2026-12-07"},
+    )
+    assert response.status_code == 422, response.text
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "draft"
+
+
+def test_patch_rejected_sync_failure_returns_error(monkeypatch):
+    """PATCH 拒信 must fail loudly when the fact source cannot be written."""
+    job = _job()
+    assert (
+        client.patch(
+            "/api/jobs/" + job["job_id"], json={"status": "applied"}
+        ).status_code
+        == 200
+    )
+
+    def _boom(*args, **kwargs):
+        raise UserStoreError("投递事实源写入失败")
+
+    monkeypatch.setattr(
+        api_module._jobs, "sync_job_application_status", _boom
+    )
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "拒信"}
+    )
+    assert response.status_code == 422
+    assert "投递事实源写入失败" in response.json()["detail"]
+
+
+def test_job_list_filter_matches_rejected_by_label_and_canonical():
+    """status=拒信 and status=rejected both hit the same row (B6-RA AC3)."""
+    rejected = _job()
+    client.post(
+        "/api/jobs/" + rejected["job_id"] + "/application", json={"channel": "官网"}
+    )
+    client.patch(
+        "/api/jobs/" + rejected["job_id"] + "/application",
+        json={"status": "rejected"},
+    )
+    withdrawn = client.post(
+        "/api/jobs", json={"title": "前端工程师", "jd_text": "React 前端"}
+    ).json()
+    client.post(
+        "/api/jobs/" + withdrawn["job_id"] + "/application", json={"channel": "官网"}
+    )
+    client.patch(
+        "/api/jobs/" + withdrawn["job_id"] + "/application",
+        json={"status": "withdrawn"},
+    )
+
+    by_label = client.get("/api/jobs?status=拒信").json()
+    by_canonical = client.get("/api/jobs?status=rejected").json()
+    assert [item["job_id"] for item in by_label] == [rejected["job_id"]]
+    assert [item["job_id"] for item in by_canonical] == [rejected["job_id"]]
+    assert [item["job_id"] for item in client.get("/api/jobs?status=放弃").json()] == [
+        withdrawn["job_id"]
+    ]
+
+
 def test_patch_interview_sync_failure_returns_error(monkeypatch):
     """Interview/offer PATCH must fail loudly when the fact source fails."""
     job = _job()

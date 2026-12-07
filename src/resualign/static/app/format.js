@@ -40,14 +40,15 @@ export const JOB_FUNCTIONS = [
   "产品", "设计", "运营", "销售", "其他",
 ];
 export const SENIORITIES = ["初级", "中级", "高级", "资深", "未知"];
-export const JOB_STATUSES = ["未投递", "已投递", "面试中", "已拿Offer", "放弃"];
-export const JOB_STATUS_CANONICAL = ["draft", "applied", "interview", "offer", "withdrawn"];
+export const JOB_STATUSES = ["未投递", "已投递", "面试中", "已拿Offer", "放弃", "拒信"];
+export const JOB_STATUS_CANONICAL = ["draft", "applied", "interview", "offer", "withdrawn", "rejected"];
 export const JOB_STATUS_ALIASES = {
   "未投递": "draft",
   "已投递": "applied",
   "面试中": "interview",
   "已拿Offer": "offer",
   "放弃": "withdrawn",
+  "拒信": "rejected",
 };
 export const JOB_STATUS_LABELS = {
   draft: "未投递",
@@ -55,6 +56,7 @@ export const JOB_STATUS_LABELS = {
   interview: "面试中",
   offer: "已拿Offer",
   withdrawn: "放弃",
+  rejected: "拒信",
 };
 
 export const DEFAULT_VOCABULARY = {
@@ -85,11 +87,11 @@ export function jobStatusLabel(status) {
 
 /* P1-2: 岗位卡状态下拉与筛选/编辑同源 —— 标签取自设置词表
  * （vocabularyList("statuses")），不再硬编码渲染 JOB_STATUS_LABELS。
- * 实现为「按 canonical 合并」：词表每项是内建五态的中文标签，按
- * JOB_STATUS_ALIASES 归并到 canonical；option 恒为五个 canonical key
+ * 实现为「按 canonical 合并」：词表每项是内建状态的中文标签，按
+ * JOB_STATUS_ALIASES 归并到 canonical；option 恒为全部 canonical key
  * （保证状态机完整与后端 _validate_status 校验），词表缺项/子集/新增
  * 标签回退内建标签（设置侧「仅改名不增删」约束尚未在后端强制——子集
- * 目前可通过校验，故不能逐字渲染词表，否则会把五态缩成子集）。 */
+ * 目前可通过校验，故不能逐字渲染词表，否则会把状态集合缩成子集）。 */
 export function jobStatusOptionsHtml(statuses, selectedCanonical) {
   const labelByCanonical = {};
   if (Array.isArray(statuses)) {
@@ -1757,7 +1759,7 @@ export function jobListRow(job, statuses = null) {
       ? "success"
       : canonical === "interview"
         ? "info"
-        : canonical === "withdrawn"
+        : canonical === "withdrawn" || canonical === "rejected"
           ? "danger"
           : canonical === "applied"
             ? "accent"
@@ -2193,7 +2195,7 @@ export function previewFor(value) {
  * - Offer/面试 = jobs that reached offer (offer) / interview count
  * Stages are derived from historical peak evidence (ADR-0027): offer_at,
  * then applied_at, then the current canonical status. A withdrawn job with
- * applied_at or offer_at keeps its historical funnel segment; the five-state
+ * applied_at or offer_at keeps its historical funnel segment; the status
  * counts still show the current status. Any zero denominator yields null,
  * which the UI renders as "—". */
 export function funnelPercent(numerator, denominator) {
@@ -2564,14 +2566,15 @@ export function renderOnboardingCard(steps) {
  * 记录投递完成前进到安排跟进；终态或已安排跟进视为全部完成。 */
 export function workbenchGuideSteps(job, hasDraft = false) {
   const status = canonicalJobStatus(job && job.status);
-  const applied = ["applied", "interview", "offer", "withdrawn"].includes(
+  const applied = ["applied", "interview", "offer", "withdrawn", "rejected"].includes(
     status,
   );
   const followedUp = Boolean(
     job &&
       (job.next_step_due_at || job.next_step || job.interview_stage),
   );
-  const terminal = status === "offer" || status === "withdrawn";
+  const terminal =
+    status === "offer" || status === "withdrawn" || status === "rejected";
   const savedDraft = Boolean(job && job.final_draft);
   return [
     {
@@ -2776,6 +2779,7 @@ const SUBMITTED_JOB_STATUSES = new Set([
   "interview",
   "offer",
   "withdrawn",
+  "rejected",
 ]);
 
 /* 岗位详情抽屉的投递快照区。created_at DESC 由后端排序；无快照的存量
@@ -3153,9 +3157,20 @@ function localDateInputValue(date = new Date()) {
  * 分支把日期/备注交给挂起的 onConfirm，走 PATCH 生命周期。 */
 export function jobTerminalConfirmFormHtml(job, targetStatus, options = {}) {
   const canonical = canonicalJobStatus(targetStatus);
-  if (canonical !== "offer" && canonical !== "withdrawn") return "";
+  if (
+    canonical !== "offer" &&
+    canonical !== "withdrawn" &&
+    canonical !== "rejected"
+  ) {
+    return "";
+  }
   const dateName = canonical === "offer" ? "offer_at" : "rejected_at";
-  const dateLabel = canonical === "offer" ? "Offer 日期" : "放弃日期";
+  const dateLabel =
+    canonical === "offer"
+      ? "Offer 日期"
+      : canonical === "rejected"
+        ? "拒信日期"
+        : "放弃日期";
   const dateValue = String(
     options.date || options.today || localDateInputValue(),
   ).slice(0, 10);
@@ -4710,12 +4725,15 @@ export function funnelHtml(funnel) {
               + ' data-action="application-outcome" data-id="' + esc(row.job_id || "") + '"'
               + ' data-status="' + status + '">' + label + "</button>";
           }).join("");
+        const resultLabel = row.status
+          ? jobStatusLabel(row.status)
+          : "";
         return "<tr><td>" + esc(row.job_title || "") + "</td>"
           + "<td>" + esc(row.applied_at || "") + "</td>"
           + "<td>" + esc(row.channel || "") + "</td>"
           + "<td>v" + (row.final_draft_version || 0) + "</td>"
           + "<td>" + (row.accepted_count || 0) + "</td>"
-          + "<td>" + esc(row.status || "") + "</td>"
+          + "<td>" + esc(resultLabel) + "</td>"
           + "<td>" + actions + "</td></tr>";
       }).join("") + "</tbody></table>"
     : '<p class="small muted">还没有记录投递。到岗位工作台点「记录投递」后，这里会出现采纳与结果的对照。</p>';

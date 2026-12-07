@@ -15,7 +15,7 @@ import {
   state,
   toast,
 } from "./events.js";
-import { recommendedJobsHtml } from "./format.js";
+import { canonicalJobStatus, recommendedJobsHtml } from "./format.js";
 
 let canvasRenderHooks = [];
 let draggingJobId = null;
@@ -66,7 +66,12 @@ export function bindRecommendedPanel(app) {
 }
 
 function isTerminalJobStatus(status) {
-  return status === "offer" || status === "withdrawn";
+  const canonical = canonicalJobStatus(status);
+  return (
+    canonical === "offer" ||
+    canonical === "withdrawn" ||
+    canonical === "rejected"
+  );
 }
 
 function moveBoardJob(jobId, status, extra = {}) {

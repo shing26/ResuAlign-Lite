@@ -55,3 +55,15 @@
 - 迁移 49 收敛测试；store：绑定版本/sha、投影状态、结果映射、时间线；
 - API：创建/读取/回填结果/时间线 4 个端点；
 - 前端切换后：岗位页「记录投递」走新端点，时间线一屏可见（A/2）。
+
+## 修订 2026-12-07（B6-RA）
+
+决策 2 的投影规则中，`rejected` 从与 `withdrawn` 共用「放弃」改为独立终态
+「拒信」。原文（`rejected/withdrawn → 放弃`）保留为历史记录，不再代表现行
+口径；本次只修正投影标签与状态词表，不迁移历史数据、不改表结构。
+
+- `job_applications.status='rejected'` → `library_jobs.status='拒信'`；
+  `withdrawn` 仍为「放弃」，两者不再共用标签（漏斗、看板、筛选、复盘分桶一致）。
+- 状态机：`applied`/`interview` → `rejected` 合法；`draft` → `rejected` 非法
+  （没有投递事实）；`rejected` 为终态，仅显式 revive 可离开。
+- 旧数据中的「放弃」继续归 `withdrawn`，不做批量改写。

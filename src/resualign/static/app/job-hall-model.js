@@ -143,6 +143,7 @@ export function companyInitial(company) {
 
 export function jobStage(job) {
   const canonical = canonicalJobStatus(job && job.status);
+  if (canonical === "rejected") return "rejected";
   if (canonical === "withdrawn") return "withdrawn";
   if (canonical === "offer") return "offer";
   if (canonical === "interview") return "interview";
@@ -366,6 +367,7 @@ export function computeHallStats(jobs, savedIds = new Set(), now = Date.now()) {
     interview: 0,
     offer: 0,
     withdrawn: 0,
+    rejected: 0,
     appliedCumulative: 0,
     interviewCumulative: 0,
     offerCumulative: 0,

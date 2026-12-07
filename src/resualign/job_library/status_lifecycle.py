@@ -19,15 +19,21 @@ from .models import (
 # Any backward move is rejected with 422; "revive" (重新打开) is an explicit
 # action that moves from a terminal status back to a non-terminal one while
 # preserving terminal timestamps (semantic: "曾经到过").
+#
+# B6-RA: ``rejected`` is a terminal outcome of an actual delivery, so it is
+# reachable from applied/interview but never from draft (no delivery fact).
 DELIVERY_TRANSITIONS: dict[str, frozenset[str]] = {
     "draft": frozenset({"draft", "applied", "interview", "offer", "withdrawn"}),
-    "applied": frozenset({"applied", "interview", "offer", "withdrawn"}),
-    "interview": frozenset({"interview", "offer", "withdrawn"}),
+    "applied": frozenset(
+        {"applied", "interview", "offer", "withdrawn", "rejected"}
+    ),
+    "interview": frozenset({"interview", "offer", "withdrawn", "rejected"}),
     "offer": frozenset({"offer", "withdrawn"}),
     "withdrawn": frozenset({"withdrawn"}),  # terminal; only "revive" can move out
+    "rejected": frozenset({"rejected"}),  # terminal; only "revive" can move out
 }
 
-TERMINAL_DELIVERY_STATUSES = frozenset({"offer", "withdrawn"})
+TERMINAL_DELIVERY_STATUSES = frozenset({"offer", "withdrawn", "rejected"})
 
 
 class StatusTransitionError(UserStoreError):
@@ -80,7 +86,7 @@ def validate_status_transition(
 
 
 def canonical_status(status: str) -> str:
-    """Return the canonical five-state key for a stored status value."""
+    """Return the canonical state key for a stored status value."""
     value = str(status or "").strip()
     return _JOB_STATUS_ALIASES.get(value, value)
 
@@ -177,7 +183,9 @@ def status_lifecycle_fields(
             out[field] = ""
         return out
 
-    if target == "withdrawn":
+    if target in ("withdrawn", "rejected"):
+        # Both terminal outcomes record the closing date in rejected_at; the
+        # status itself keeps them distinct (B6-RA).
         out["rejected_at"] = pick("rejected_at", today)
         for field in ("next_step", "next_step_due_at", "interview_stage"):
             out[field] = ""

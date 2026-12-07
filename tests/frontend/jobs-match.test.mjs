@@ -284,17 +284,18 @@ test("boardCard omits match block for unanalyzed jobs", () => {
   assert.match(body.querySelector(".match-badge--empty").textContent, /待分析/);
 });
 
-/* P1-2：卡片状态下拉与筛选/编辑同源 —— 标签取自设置词表，恒为五个
- * canonical key（状态机完整）；词表缺项回退内建标签。 */
+/* P1-2：卡片状态下拉与筛选/编辑同源 —— 标签取自设置词表，恒为全部
+ * canonical key（状态机完整）；词表缺项回退内建标签。B6-RA 起为六态
+ * （新增 rejected/拒信）。 */
 test("boardCard status dropdown follows the settings vocabulary labels", () => {
-  const renamed = ["未投递", "已投递", "面试中", "已拿Offer", "放弃"];
+  const renamed = ["未投递", "已投递", "面试中", "已拿Offer", "放弃", "拒信"];
   const body = bodyFrom(boardCard(DETAIL_JOB, renamed));
   const select = body.querySelector("[data-board-status]");
   const options = [...select.querySelectorAll("option")];
   assert.deepEqual(
     options.map((option) => option.value),
-    ["draft", "applied", "interview", "offer", "withdrawn"],
-    "values stay the canonical five (FSM intact)",
+    ["draft", "applied", "interview", "offer", "withdrawn", "rejected"],
+    "values stay the canonical six (FSM intact)",
   );
   assert.deepEqual(
     options.map((option) => option.textContent),
@@ -304,21 +305,22 @@ test("boardCard status dropdown follows the settings vocabulary labels", () => {
   assert.equal(options[0].selected, true, "draft job selects the draft option");
 });
 
-test("boardCard status dropdown keeps all five options even for a subset vocabulary", () => {
+test("boardCard status dropdown keeps all six options even for a subset vocabulary", () => {
   const subset = ["未投递", "已投递"]; /* 后端目前允许子集（Q1 约束未强制） */
   const body = bodyFrom(boardCard(DETAIL_JOB, subset));
   const options = [...body.querySelectorAll("[data-board-status] option")];
-  assert.equal(options.length, 5, "subset vocabulary must not shrink the card dropdown");
+  assert.equal(options.length, 6, "subset vocabulary must not shrink the card dropdown");
   assert.deepEqual(options.map((option) => option.value), [
     "draft",
     "applied",
     "interview",
     "offer",
     "withdrawn",
+    "rejected",
   ]);
   assert.deepEqual(
     options.map((option) => option.textContent),
-    ["未投递", "已投递", "面试中", "已拿Offer", "放弃"],
+    ["未投递", "已投递", "面试中", "已拿Offer", "放弃", "拒信"],
     "missing vocabulary entries fall back to built-in labels",
   );
 });
@@ -326,13 +328,14 @@ test("boardCard status dropdown keeps all five options even for a subset vocabul
 test("boardCard status dropdown falls back to built-in statuses", () => {
   const body = bodyFrom(boardCard(DETAIL_JOB));
   const options = [...body.querySelectorAll("[data-board-status] option")];
-  assert.equal(options.length, 5);
+  assert.equal(options.length, 6);
   assert.deepEqual(options.map((option) => option.value), [
     "draft",
     "applied",
     "interview",
     "offer",
     "withdrawn",
+    "rejected",
   ]);
 });
 

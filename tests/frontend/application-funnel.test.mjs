@@ -43,6 +43,25 @@ test("funnel offers outcome buttons except the current status", () => {
   assert.doesNotMatch(html, /data-status="applied"/);
 });
 
+test("funnel result column renders Chinese labels, rejected is not withdrawn", () => {
+  const statuses = ["applied", "interview", "offer", "rejected", "withdrawn"];
+  const payload = {
+    ...FUNNEL,
+    applications: statuses.map((status, index) => ({
+      ...FUNNEL.applications[0],
+      job_id: "j" + index,
+      job_title: "岗位" + index,
+      status,
+    })),
+  };
+  const html = funnelHtml(payload);
+  for (const label of ["已投递", "面试中", "已拿Offer", "拒信", "放弃"]) {
+    assert.match(html, new RegExp("<td>" + label + "</td>"));
+  }
+  assert.doesNotMatch(html, /<td>rejected<\/td>/);
+  assert.doesNotMatch(html, /<td>withdrawn<\/td>/);
+});
+
 test("funnel with no applications renders a hint", () => {
   const html = funnelHtml({ counts: { jobs: 0 }, rates: {}, applications: [], note: "" });
   assert.match(html, /还没有记录投递/);

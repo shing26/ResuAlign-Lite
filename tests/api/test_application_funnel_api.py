@@ -89,3 +89,39 @@ def test_funnel_interview_moves_rate():
     body = client.get("/api/analytics/application-funnel").json()
     assert body["rates"]["interview_rate"] == 1.0
     assert body["applications"][0]["outcome_at"] == "2026-11-02"
+
+
+def test_funnel_rejected_and_withdrawn_keep_distinct_rows_and_jobs():
+    """B6-RA: the funnel outcome rejected projects 拒信, not 放弃."""
+    rejected = client.post(
+        "/api/jobs", json={"title": "后端工程师", "jd_text": "Java 后端"}
+    ).json()
+    client.post(
+        "/api/jobs/" + rejected["job_id"] + "/application", json={"channel": "官网"}
+    )
+    client.patch(
+        "/api/jobs/" + rejected["job_id"] + "/application",
+        json={"status": "rejected"},
+    )
+    withdrawn = client.post(
+        "/api/jobs", json={"title": "前端工程师", "jd_text": "React 前端"}
+    ).json()
+    client.post(
+        "/api/jobs/" + withdrawn["job_id"] + "/application", json={"channel": "内推"}
+    )
+    client.patch(
+        "/api/jobs/" + withdrawn["job_id"] + "/application",
+        json={"status": "withdrawn"},
+    )
+
+    body = client.get("/api/analytics/application-funnel").json()
+    by_id = {row["job_id"]: row for row in body["applications"]}
+    assert by_id[rejected["job_id"]]["status"] == "rejected"
+    assert by_id[withdrawn["job_id"]]["status"] == "withdrawn"
+
+    assert client.get("/api/jobs/" + rejected["job_id"]).json()["status"] == "拒信"
+    assert client.get("/api/jobs/" + withdrawn["job_id"]).json()["status"] == "放弃"
+
+    review = client.get("/api/review").json()["stage_distribution"]
+    assert review["rejected"] == 1
+    assert review["withdrawn"] == 1

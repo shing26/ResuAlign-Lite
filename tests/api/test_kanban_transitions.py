@@ -333,6 +333,43 @@ def test_bulk_withdrawn_updates_existing_but_never_creates():
     assert _funnel_applications() == 1
 
 
+def test_bulk_rejected_is_a_distinct_terminal_status():
+    """B6-RA: 拒信 lands as rejected, not withdrawn, and is terminal."""
+    job = _create_job(title="Rejected After Apply")
+    _bulk([job["job_id"]], "applied", expected_status="draft")
+    body = _bulk([job["job_id"]], "rejected", expected_status="applied")
+
+    item = body["results"][0]
+    assert item["updated"] is True
+    assert canonical_status(item["job"]["status"]) == "rejected"
+    assert _stored_status(job["job_id"]) == "rejected"
+    job_now = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert job_now["status"] == "rejected"
+    assert job_now["status_label"] == "拒信"
+    assert _application(job["job_id"])["status"] == "rejected"
+
+    # Terminal: a board move back out is a per-row conflict, not a rewrite.
+    blocked = _bulk([job["job_id"]], "withdrawn")
+    assert blocked["updated"] == 0
+    assert blocked["results"][0]["status"] == "conflict"
+    assert _stored_status(job["job_id"]) == "rejected"
+
+
+def test_bulk_rejected_from_draft_is_blocked():
+    """A never-delivered job cannot be marked 拒信 by a board drop."""
+    job = _create_job(title="Never Delivered Rejected")
+    body = _bulk([job["job_id"]], "rejected", expected_status="draft")
+
+    item = body["results"][0]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert _stored_status(job["job_id"]) == "draft"
+    assert _application(job["job_id"]) is None
+    assert _funnel_applications() == 0
+
+
 def test_bulk_idempotency_replay_does_not_rewrite_the_application():
     job = _create_job(title="Replay Applied")
     key = "kanban-apply-once"

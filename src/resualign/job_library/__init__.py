@@ -1923,8 +1923,8 @@ class JobLibraryStore(_SqliteStore):
         untouched.
 
         ``revive`` enables the explicit "重新打开" action: moving from a
-        terminal status (offer/withdrawn) back to a non-terminal one while
-        preserving terminal timestamps.
+        terminal status (offer/withdrawn/rejected) back to a non-terminal one
+        while preserving terminal timestamps.
         """
         updates = _collect_job_update_fields(locals())
         if updates.get("alignment_status") in ("queued", "running"):
@@ -2343,7 +2343,7 @@ class JobLibraryStore(_SqliteStore):
         "applied": "已投递",
         "interview": "面试中",
         "offer": "已拿Offer",
-        "rejected": "放弃",
+        "rejected": "拒信",
         "withdrawn": "放弃",
     }
 
@@ -2464,11 +2464,11 @@ class JobLibraryStore(_SqliteStore):
 
         ``applied``/``interview``/``offer`` create the application when it is
         missing (a real delivery happened even without a saved draft);
-        ``withdrawn`` only updates an existing application, so a job that was
-        never delivered cannot fabricate one.
+        ``withdrawn`` and ``rejected`` only update an existing application, so
+        a job that was never delivered cannot fabricate one.
         """
         target = canonical_status(target_status)
-        if target not in ("applied", "interview", "offer", "withdrawn"):
+        if target not in ("applied", "interview", "offer", "withdrawn", "rejected"):
             return
         existing = conn.execute(
             "SELECT * FROM job_applications"
@@ -2476,14 +2476,15 @@ class JobLibraryStore(_SqliteStore):
             (tenant_id, job_id),
         ).fetchone()
         now = time.time()
-        if target == "withdrawn":
+        if target in ("withdrawn", "rejected"):
             if existing is None:
                 return
             conn.execute(
-                "UPDATE job_applications SET status = 'withdrawn',"
+                "UPDATE job_applications SET status = ?,"
                 " outcome_at = ?, updated_at = ?"
                 " WHERE tenant_id = ? AND job_id = ?",
                 (
+                    target,
                     existing["outcome_at"] or self._today_string(),
                     now,
                     tenant_id,
@@ -2561,9 +2562,9 @@ class JobLibraryStore(_SqliteStore):
         """Mirror one job status move into the application fact source.
 
         The legacy PATCH entry uses this for every post-delivery status
-        (applied / interview / offer / withdrawn) so the funnel and the board
-        cannot drift apart. Returns the application row, or ``None`` when the
-        job does not exist or a never-delivered job is withdrawn.
+        (applied / interview / offer / withdrawn / rejected) so the funnel and
+        the board cannot drift apart. Returns the application row, or ``None``
+        when the job does not exist or a never-delivered job is closed out.
         """
         with self._lock:
             self._ensure_initialized()
@@ -2970,6 +2971,36 @@ class JobLibraryStore(_SqliteStore):
                         expected is not None
                         and canonical_status(row["status"]) != expected
                     ):
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "updated": False,
+                                "status": "conflict",
+                                "job": self._row_to_library_job(row),
+                            }
+                        )
+                        continue
+                    if (
+                        canonical_status(row["status"]) == "rejected"
+                        and canonical_status(status) != "rejected"
+                    ):
+                        # B6-RA: rejected is terminal; only the explicit revive
+                        # action (PATCH revive=true) can reopen it.
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "updated": False,
+                                "status": "conflict",
+                                "job": self._row_to_library_job(row),
+                            }
+                        )
+                        continue
+                    if canonical_status(status) == "rejected" and not (
+                        can_transition_status(row["status"], "rejected")
+                    ):
+                        # B6-RA: 拒信 is a delivery outcome — a never-delivered
+                        # (draft) or already-closed offer/withdrawn job cannot
+                        # be moved into it by a board drop.
                         results.append(
                             {
                                 "job_id": job_id,
