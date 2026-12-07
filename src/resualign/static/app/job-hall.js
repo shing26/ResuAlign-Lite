@@ -1176,6 +1176,13 @@ function metricsHtml() {
       tone: "success",
     },
     {
+      key: "rejected",
+      label: "拒信",
+      value: stats.rejected,
+      hint: "已收拒信",
+      tone: "danger",
+    },
+    {
       key: "saved",
       label: "已收藏",
       value: stats.saved,

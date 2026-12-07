@@ -129,8 +129,39 @@ FAILED test_funnel_rejected_and_withdrawn_keep_distinct_rows_and_jobs
 3. `tests/frontend/format.test.mjs`
    - 用例名由「five-column pipeline order」改为「including rejected」，追加 `jobStatusRank("拒信") === 5`；既有五态 rank 断言全部保留。
 
+### v1.2 修订（2026-12-07，协调方授权）
+
+v1.1 遗留的岗位大厅统计被并入 draft，违反 AC5「rejected 不得并入其它档」。
+v1.2 授权 `job-hall-model.js` 与 `tests/frontend/job-hall.test.mjs`：
+
+- `jobStage`：`rejected` 返回 `"rejected"`，不再落到 `draft`。
+- `computeHallStats`：初始化并累加 `stats.rejected`；`peakStage` 语义不变
+  （仍按 offer_at > applied_at > 当前状态取历史峰值）。
+- `job-hall.js`：指标条新增「拒信」格（值 >0 时显示），避免拒信从概览中消失。
+- 测试：`job-hall.test.mjs` 新增 rejected 用例（stage/rejected 计数/draft=0/peak 不变）。
+
+**v1.2 行为级红**：只回退 `jobStage` 的 rejected 分支与 `stats.rejected`
+初始化（保留测试），`node --test tests/frontend/job-hall.test.mjs` →
+**1 failed / 16 passed**：
+
+```
+✖ jobStage and computeHallStats keep rejected out of draft
+  actual: 'draft'   expected: 'rejected'
+jobStage= draft draft= 1 rejected= undefined
+```
+
+恢复后 **17 passed / 0 failed**，同输入 `jobStage= rejected draft= 0 rejected= 1`。
+
+**v1.2 全量门禁复跑**：
+
+| 命令 | 结果 |
+| --- | --- |
+| `python -m pytest tests/ -q --cov=resualign --cov-report=term --cov-fail-under=85` | **1506 passed, 7 skipped, coverage 89.27%**（EXIT=0） |
+| `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **716 passed, 0 failed** |
+| `node tests/frontend/imports-check.mjs` | `import graph OK` |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | All checks passed |
+| `node --input-type=module --check < job-hall-model.js / job-hall.js` | OK |
+
 ### 已知范围外观察
 
-`job-hall-model.js::computeHallStats` 仍只有五态计数字段，rejected 会被归到
-`draft` 计数；该文件不在 Allowed paths，未改动。看板列由
-`JOB_STATUS_CANONICAL` 生成，拒信列落位正常。
+无。v1.2 已把岗位大厅的 rejected 分桶补齐。

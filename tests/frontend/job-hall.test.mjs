@@ -16,7 +16,9 @@ import {
   dueItems,
   filterHallJobs,
   inferAudience,
+  jobStage,
   jobsRequestUrl,
+  peakStage,
   relativeTime,
   salaryBand,
   sortHallJobs,
@@ -165,6 +167,20 @@ test("sortHallJobs keeps unknown scores and salaries last", () => {
     bySalary.map((job) => job.job_id),
     ["j2", "j5", "j1", "j3", "j4"],
   );
+});
+
+test("jobStage and computeHallStats keep rejected out of draft", () => {
+  const rejected = {
+    job_id: "r1",
+    status: "拒信",
+    applied_at: "2026-12-01",
+  };
+  assert.equal(jobStage(rejected), "rejected");
+  const stats = computeHallStats([rejected], new Set(), NOW);
+  assert.equal(stats.rejected, 1);
+  assert.equal(stats.draft, 0);
+  /* peakStage stays the historical funnel peak: applied_at still counts. */
+  assert.equal(peakStage(rejected), "applied");
 });
 
 test("computeHallStats uses exclusive current stages and cumulative conversions", () => {
