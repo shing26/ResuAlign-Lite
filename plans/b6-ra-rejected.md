@@ -62,4 +62,75 @@
 
 ## 证据
 
-（门禁与行为级红结果回填于此）
+### 门禁（HEAD `6a8d382`，本地）
+
+| 命令 | 结果 |
+| --- | --- |
+| `python -m pytest tests/ -q` | **1505 passed, 7 skipped**（491.35s，EXIT=0） |
+| `python -m pytest tests/ -q --cov=resualign --cov-report=term --cov-fail-under=85` | **1506 passed, 7 skipped, coverage 89.29%**（EXIT=0） |
+| `npm install --prefix tests/frontend --no-audit --no-fund` | added 4 packages |
+| `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **715 passed, 0 failed** |
+| `node tests/frontend/imports-check.mjs` | `import graph OK`（exit 0） |
+| `node --input-type=module --check < <changed file>`（CI 同款 stdin 形式） | format.js / kanban.js / job-hall.js 均 OK |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | All checks passed |
+| `PYTHONPATH=src PYTHONIOENCODING=utf-8 python -m resualign.tools.modgraph --check` | 分层棘轮通过 |
+| `python scripts/make_readme_figures.py --check` | exit 0 |
+
+### 行为级红（保留测试，只回退实现）
+
+**前端**：只把 `format.js` 的四张状态词表回退为五态（保留其它改动），
+`node --test tests/frontend/format.test.mjs tests/frontend/application-funnel.test.mjs
+tests/frontend/jobs-match.test.mjs` → **138 tests / 8 failed**，均为行为断言：
+
+```
+✖ funnel result column renders Chinese labels, rejected is not withdrawn
+  actual: '<td>rejected</td>'  expected: /<td>拒信<\/td>/
+✖ canonicalJobStatus maps aliases and passes through unknowns
+  actual: '拒信'  expected: 'rejected'
+✖ jobStatusLabel maps canonical back to Chinese label
+  actual: 'rejected'  expected: '拒信'
+✖ jobStatusRank follows the pipeline order including rejected
+  actual: -1  expected: 5
+✖ jobTerminalConfirmFormHtml renders the rejected (拒信) branch
+  actual: ''  expected: /name="status" value="rejected"/
+✖ boardCard status dropdown follows the settings vocabulary labels
+  actual: [draft, applied, interview, offer, withdrawn]
+✖ boardCard status dropdown keeps all six options even for a subset vocabulary
+  actual: 5  expected: 6
+✖ boardCard status dropdown falls back to built-in statuses
+```
+
+恢复 `format.js` 后同三条测试 **138 passed / 0 failed**。
+
+**后端**：只把 `job_library/__init__.py` 的
+`_APPLICATION_STATUS_LABELS["rejected"]` 回退为「放弃」（保留其它改动），
+`python -m pytest tests/api/test_job_applications_api.py
+tests/api/test_application_funnel_api.py -q -k rejected --tb=line` →
+**3 failed, 3 passed**：
+
+```
+FAILED test_funnel_rejected_marks_job_rejected_not_withdrawn
+  AssertionError: assert '放弃' == '拒信'
+FAILED test_job_list_filter_matches_rejected_by_label_and_canonical
+  AssertionError: assert [] == ['3ad3e0ba490...5e2f11c8fd05']
+FAILED test_funnel_rejected_and_withdrawn_keep_distinct_rows_and_jobs
+  AssertionError: assert '放弃' == '拒信'
+```
+
+无编译/导入错误。恢复后两文件 **19 passed / 0 failed**。
+
+### 旧口径测试的精确更新
+
+1. `tests/storage/test_status_lifecycle.py`
+   - `test_allowed_transition_targets`：applied 目标集合加 `rejected`，interview 加 `rejected`（契约修订 v1.1 授权）。
+   - 新增 rejected 生命周期字段、终态、禁止 draft/offer/withdrawn→rejected、rejected 自反与 revive 用例。
+2. `tests/frontend/jobs-match.test.mjs`
+   - 三处「五个 canonical option」断言精确改为六个（值列表加 `rejected`，标签列表加 `拒信`，长度 5→6）。
+3. `tests/frontend/format.test.mjs`
+   - 用例名由「five-column pipeline order」改为「including rejected」，追加 `jobStatusRank("拒信") === 5`；既有五态 rank 断言全部保留。
+
+### 已知范围外观察
+
+`job-hall-model.js::computeHallStats` 仍只有五态计数字段，rejected 会被归到
+`draft` 计数；该文件不在 Allowed paths，未改动。看板列由
+`JOB_STATUS_CANONICAL` 生成，拒信列落位正常。
