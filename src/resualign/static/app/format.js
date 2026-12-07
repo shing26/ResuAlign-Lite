@@ -4717,7 +4717,9 @@ export function funnelHtml(funnel) {
     ? '<table class="data-table"><thead><tr><th>岗位</th><th>投递</th><th>渠道</th>'
       + "<th>版本</th><th>采纳</th><th>结果</th><th></th></tr></thead><tbody>"
       + rows.map(function (row) {
-        const actions = ["interview", "offer", "rejected"]
+        const actions = canonicalJobStatus(row.status) === "rejected"
+          ? ""
+          : ["interview", "offer", "rejected"]
           .filter(function (status) { return row.status !== status; })
           .map(function (status) {
             const label = status === "interview" ? "面试" : status === "offer" ? "Offer" : "拒信";
