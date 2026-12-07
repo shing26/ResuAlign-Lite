@@ -1969,6 +1969,64 @@
         }
       }
     },
+    "/api/jobs/{job_id}/workbench/reject": {
+      "post": {
+        "summary": "Reject Workbench Diffs",
+        "description": "Persist skipped workbench suggestions for one library job.\n\nTenant-scoped and idempotent: only ids present in the job's current diffs\nare stored, unknown ids are ignored, and previously skipped ids stay\nskipped. A diff already accepted into the latest final draft is never\nmarked skipped — it answers 409 so the two states stay mutually exclusive.",
+        "operationId": "reject_workbench_diffs_api_jobs__job_id__workbench_reject_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbenchRejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/preanalyze": {
       "post": {
         "summary": "Preanalyze Library Job",
@@ -7541,6 +7599,20 @@
           "job_id"
         ],
         "title": "WorkbenchAcceptRequest"
+      },
+      "WorkbenchRejectRequest": {
+        "properties": {
+          "diff_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Diff Ids"
+          }
+        },
+        "type": "object",
+        "title": "WorkbenchRejectRequest",
+        "description": "Mark workbench suggestions as skipped (idempotent union)."
       },
       "WorkbenchRewriteRequest": {
         "properties": {

@@ -183,6 +183,17 @@ def _parse_gap_report(value: Any) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _parse_diff_id_list(value: Any) -> list[str]:
+    """Return a stored diff-id JSON array as a sorted unique string list."""
+    try:
+        parsed = json.loads(value) if value else []
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return sorted({str(item) for item in parsed if str(item)})
+
+
 def _derive_alignment_reason(
     alignment_status: str | None,
     alignment_reason: str | None,
@@ -632,6 +643,7 @@ CREATE TABLE IF NOT EXISTS library_jobs (
     alignment_reason TEXT,
     diffs_json TEXT NOT NULL DEFAULT '[]',
     invalid_diffs_json TEXT NOT NULL DEFAULT '[]',
+    rejected_diff_ids_json TEXT NOT NULL DEFAULT '[]',
     usable_diffs INTEGER NOT NULL DEFAULT 0,
     draft TEXT,
     eval_score_json TEXT,
@@ -1152,6 +1164,14 @@ class JobLibraryStore(_SqliteStore):
             " FROM library_jobs"
             " WHERE applied_at IS NOT NULL AND trim(applied_at) != '';",
         ),
+        # 50（B8-F）：建议「跳过」持久化。工作台此前只在前端加 class，
+        # 刷新/重进会话后建议全部回来。本列按 job 存已跳过 diff_id 的
+        # 有序去重 JSON 数组；旧库升级后默认空。
+        (
+            50,
+            "ALTER TABLE library_jobs ADD COLUMN "
+            "rejected_diff_ids_json TEXT NOT NULL DEFAULT '[]'",
+        ),
     )
 
     def validate_status(self, status: str) -> str:
@@ -1385,6 +1405,74 @@ class JobLibraryStore(_SqliteStore):
                     (job_id, tenant_id),
                 ).fetchone()
                 return self._row_to_library_job(row) if row else None
+
+    def reject_job_diffs(
+        self, tenant_id: str, job_id: str, diff_ids: Sequence[str]
+    ) -> Optional[dict[str, Any]]:
+        """Union ``diff_ids`` into a job's skipped set (idempotent).
+
+        Only ids present in the job's current ``diffs`` are accepted; unknown
+        ids are ignored. A diff already recorded in the latest saved final
+        draft's ``accepted_diff_ids`` can never be marked skipped — it is
+        returned in ``accepted_conflict_ids`` and the stored set is left
+        untouched, so the caller can answer 409. Returns ``None`` when the
+        job does not exist for this tenant.
+        """
+        requested = {str(item) for item in (diff_ids or []) if str(item)}
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT diffs_json, rejected_diff_ids_json "
+                    "FROM library_jobs WHERE job_id = ? AND tenant_id = ?",
+                    (job_id, tenant_id),
+                ).fetchone()
+                if row is None:
+                    return None
+                try:
+                    diffs = json.loads(row["diffs_json"] or "[]")
+                except (TypeError, ValueError):
+                    diffs = []
+                known_ids = {
+                    str(diff.get("diff_id"))
+                    for diff in diffs
+                    if isinstance(diff, dict) and diff.get("diff_id")
+                }
+                requested &= known_ids
+                version = conn.execute(
+                    "SELECT accepted_diff_ids_json FROM final_draft_versions"
+                    " WHERE tenant_id = ? AND job_id = ?"
+                    " ORDER BY version DESC LIMIT 1",
+                    (tenant_id, job_id),
+                ).fetchone()
+                accepted = set(
+                    _parse_diff_id_list(
+                        version["accepted_diff_ids_json"] if version else None
+                    )
+                )
+                conflicts = sorted(requested & accepted)
+                current = _parse_diff_id_list(row["rejected_diff_ids_json"])
+                if conflicts:
+                    return {
+                        "rejected_diff_ids": current,
+                        "accepted_conflict_ids": conflicts,
+                    }
+                merged = sorted(set(current) | requested)
+                if merged != current:
+                    conn.execute(
+                        "UPDATE library_jobs SET rejected_diff_ids_json = ?, "
+                        "updated_at = ? WHERE job_id = ? AND tenant_id = ?",
+                        (
+                            json.dumps(merged, ensure_ascii=False),
+                            time.time(),
+                            job_id,
+                            tenant_id,
+                        ),
+                    )
+                return {
+                    "rejected_diff_ids": merged,
+                    "accepted_conflict_ids": [],
+                }
 
     def find_by_dedupe_key(
         self, tenant_id: str, dedupe_key: str
@@ -3349,6 +3437,9 @@ class JobLibraryStore(_SqliteStore):
             "alignment_error": _human_alignment_error(last_error),
             "diffs": json.loads(row["diffs_json"] or "[]"),
             "invalid_diffs": json.loads(row["invalid_diffs_json"] or "[]"),
+            "rejected_diff_ids": _parse_diff_id_list(
+                row["rejected_diff_ids_json"]
+            ),
             "usable_diffs": usable_diffs,
             "has_gap": has_gap,
             "alignment_reason": alignment_reason,

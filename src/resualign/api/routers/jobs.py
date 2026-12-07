@@ -30,6 +30,7 @@ from ..schemas import (
     LocalIngestRequest,
     MatchScoreResponse,
     WorkbenchAcceptRequest,
+    WorkbenchRejectRequest,
     WorkbenchRewriteRequest,
     WorkbenchRewriteResponse,
     WorkbenchRunRequest,
@@ -966,6 +967,41 @@ def accept_workbench_diffs(job_id: str, req: WorkbenchAcceptRequest, user: dict[
     base_text = pinned['content']
     draft, applied_count = context._apply_diffs(base_text, diffs, req.accepted_indices)
     return {'draft': draft, 'accepted_count': applied_count, 'total_diffs': len(diffs)}
+
+
+@router.post('/api/jobs/{job_id}/workbench/reject')
+def reject_workbench_diffs(
+    job_id: str,
+    req: WorkbenchRejectRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Persist skipped workbench suggestions for one library job.
+
+    Tenant-scoped and idempotent: only ids present in the job's current diffs
+    are stored, unknown ids are ignored, and previously skipped ids stay
+    skipped. A diff already accepted into the latest final draft is never
+    marked skipped — it answers 409 so the two states stay mutually exclusive.
+    """
+    result = context._jobs.reject_job_diffs(
+        user['user_id'], job_id, req.diff_ids
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail='Job not found')
+    if result['accepted_conflict_ids']:
+        raise HTTPException(
+            status_code=409,
+            detail='该条建议已采纳，不能同时标记为跳过',
+        )
+    # Keep an already-open workstation session's job snapshot in sync so
+    # re-pulling that session also restores the skip state (AC6).
+    session = context._session_store.find_by_job(job_id, user['user_id'])
+    if session is not None:
+        updated = context._jobs.get_job(user['user_id'], job_id)
+        if updated is not None:
+            context._session_store.update(
+                session['session_id'], {'job': updated}
+            )
+    return {'rejected_diff_ids': result['rejected_diff_ids']}
 
 
 @router.post(

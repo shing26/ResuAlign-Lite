@@ -244,6 +244,12 @@ class WorkbenchAcceptRequest(BaseModel):
     job_id: str
     accepted_indices: list[int] = []
 
+
+class WorkbenchRejectRequest(BaseModel):
+    """Mark workbench suggestions as skipped (idempotent union)."""
+
+    diff_ids: list[str] = Field(default_factory=list)
+
 class FinalDraftRequest(BaseModel):
     draft: str = Field(max_length=_DRAFT_MAX)
     accepted_diff_ids: list[str] = Field(default_factory=list)
