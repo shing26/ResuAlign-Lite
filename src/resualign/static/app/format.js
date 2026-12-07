@@ -3322,11 +3322,48 @@ export function diffSectionBadge(diff) {
  * builder stays DOM-free so it can be unit-tested under Node.
  * Contract (shared with the backend agent):
  *   GET /api/dashboard -> {
- *     kpi: { resumes, jobs, applied, interview, offer, declined },
+ *     kpi: { resumes, jobs, applied, interview, offer, declined,
+ *            aligned, no_gap },
  *     skill_gaps: [{ skill, count } ...],
  *     quick_continue: { job_id, title, company, alignment_status, updated_at } | null
  *   }
  */
+
+/* B7-F：看板「已完成对齐」的口径解析。
+ *
+ * /api/dashboard 的 kpi.aligned / kpi.no_gap 是服务端按全库聚合的计数，
+ * 与 /api/jobs?limit=500 载入多少条无关。旧服务端或缓存可能还没有这两个
+ * 字段，此时退回按已载入列表计算，并用 scope 明确标注「仅统计已载入的 N
+ * 条」——绝不把一页数据的比例冒充全量完成率。
+ *
+ * 两个字段必须同时存在才采信服务端值：只到一个时宁可整体降级，也不让
+ * 「分子用全库、无缺口用已载入」这种混口径数字出现在同一张卡片上。
+ */
+export function dashboardAlignmentCounts(kpi, loadedJobs) {
+  const jobs = Array.isArray(loadedJobs) ? loadedJobs.filter(Boolean) : [];
+  const usableDiffs = (job) =>
+    typeof job.usable_diffs === "number"
+      ? job.usable_diffs
+      : Array.isArray(job.diffs)
+        ? job.diffs.length
+        : 0;
+  const succeeded = (job) => job.alignment_status === "succeeded";
+  const trusted = (value) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const source = kpi && typeof kpi === "object" ? kpi : {};
+  const serverWide = trusted(source.aligned) && trusted(source.no_gap);
+  return {
+    aligned: serverWide
+      ? Math.round(source.aligned)
+      : jobs.filter((job) => succeeded(job) && usableDiffs(job) >= 1).length,
+    noGap: serverWide
+      ? Math.round(source.no_gap)
+      : jobs.filter((job) => succeeded(job) && usableDiffs(job) === 0).length,
+    scope: serverWide ? "全量口径" : `仅统计已载入的 ${jobs.length} 条`,
+    degraded: !serverWide,
+    loadedCount: jobs.length,
+  };
+}
 
 /* Lightweight empty-state illustration shared by dashboard and jobs views.
  * Kept as code-native SVG because this is a static, structural illustration

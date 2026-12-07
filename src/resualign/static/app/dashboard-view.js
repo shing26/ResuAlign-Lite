@@ -5,6 +5,7 @@ import {
   alignmentOutcomeKind,
   atsHealthScoreLevel,
   atsHealthTone,
+  dashboardAlignmentCounts,
   dashboardEmptyGuideHtml,
   funnelHtml,
   shortenGapPhrase,
@@ -125,18 +126,13 @@ export async function renderDashboard(container) {
   const declined = toNumber(kpi.declined);
   const resumeList = Array.isArray(resumes) ? resumes : [];
 
-  /* #111 / ADR-0041 决定 5：「完成对齐」分子只数 usable≥1——零产出的
-   * succeeded（无缺口型）不再虚增完成率，「100%」从制度上不可达。 */
-  const jobUsable = (job) =>
-    typeof job.usable_diffs === "number"
-      ? job.usable_diffs
-      : (job.diffs || []).length;
-  const alignedCount = jobs.filter(
-    (job) => job && job.alignment_status === "succeeded" && jobUsable(job) >= 1,
-  ).length;
-  const noGapCount = jobs.filter(
-    (job) => job && job.alignment_status === "succeeded" && jobUsable(job) === 0,
-  ).length;
+  /* B7-F：#111 / ADR-0041 决定 5 的口径不变（只数 usable≥1），但分子改由
+   * 服务端全库计数提供——原来用 /api/jobs?limit=500 的前 500 条重算，岗位
+   * 超过 500 时完成率被系统性低估。旧服务端缺 kpi.aligned/no_gap 时，
+   * format.js 的纯函数退回已载入列表，并把 scope 标成「仅统计已载入的 N 条」。 */
+  const alignmentCounts = dashboardAlignmentCounts(kpi, jobs);
+  const alignedCount = alignmentCounts.aligned;
+  const noGapCount = alignmentCounts.noGap;
   const completionRate =
     jobsTotal > 0 ? Math.round((alignedCount / jobsTotal) * 100) : 0;
 
@@ -208,7 +204,7 @@ export async function renderDashboard(container) {
     <div class="metric-cell" data-kpi="aligned">
       <div class="metric-label">已完成对齐</div>
       <div class="metric-value"><a class="metric-link" href="#/jobs" title="打开职位库，用「工作状态」筛选已对齐" aria-label="打开职位库查看已对齐的岗位">${escAttr(alignedCount)} <span>/ ${escAttr(jobsTotal)}</span></a></div>
-      <div class="metric-hint">全量口径 · 完成率 ${escAttr(completionRate)}%<br>有可用改写的岗位 / 全部岗位${noGapCount ? ` · 无缺口 ${escAttr(noGapCount)}` : ""}</div>
+      <div class="metric-hint">${escAttr(alignmentCounts.scope)} · 完成率 ${escAttr(completionRate)}%<br>有可用改写的岗位 / 全部岗位${noGapCount ? ` · 无缺口 ${escAttr(noGapCount)}` : ""}</div>
     </div>
     <div class="metric-cell" data-kpi="ats">
       <div class="metric-label">主简历 ATS</div>

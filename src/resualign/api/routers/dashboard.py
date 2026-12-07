@@ -132,6 +132,10 @@ def get_dashboard(user: dict[str, Any] = Depends(get_current_user)):
     - ``kpi.jobs`` counts the tenant's library jobs; applied/interview/offer
       use the historical peak stage (offer_at > applied_at > current status),
       while declined stays the current withdrawn count.
+    - ``kpi.aligned`` / ``kpi.no_gap`` split the succeeded jobs by usable
+      diffs (>=1 vs 0). Both are library-wide counts over the same rows as
+      ``kpi.jobs``, so the dashboard completion rate never depends on how
+      many rows the client's ``/api/jobs`` page happened to load.
     - ``skill_gaps`` ranks the frequencies of ``must_have_skills`` across
       all job JD profiles, descending (top 8).
     - ``quick_continue`` is the most recently updated job whose
@@ -146,6 +150,8 @@ def get_dashboard(user: dict[str, Any] = Depends(get_current_user)):
     interview = 0
     offer = 0
     declined = 0
+    aligned = 0
+    no_gap = 0
     for job in jobs:
         canonical = job["status_canonical"]
         stage = _job_funnel_stage(job)
@@ -157,6 +163,13 @@ def get_dashboard(user: dict[str, Any] = Depends(get_current_user)):
             offer += 1
         if canonical == "withdrawn":
             declined += 1
+        # B7-F (#111 / ADR-0041 决定 5)：完成率分子与「无缺口」提示都按
+        # 全库口径聚合，分母是同一个 len(jobs)，与翻页无关。
+        if job["alignment_status"] == "succeeded":
+            if int(job.get("usable_diffs") or 0) >= 1:
+                aligned += 1
+            else:
+                no_gap += 1
 
     skill_counts: dict[str, int] = {}
     for job in jobs:
@@ -184,6 +197,8 @@ def get_dashboard(user: dict[str, Any] = Depends(get_current_user)):
             interview=interview,
             offer=offer,
             declined=declined,
+            aligned=aligned,
+            no_gap=no_gap,
         ),
         skill_gaps=skill_gaps,
         quick_continue=quick_continue,

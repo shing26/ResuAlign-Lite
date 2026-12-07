@@ -270,6 +270,85 @@ test("dashboard-view surfaces failure_detail on failed quick_continue", () => {
   );
 });
 
+async function mountDashboard(t, { dashboard, jobs }) {
+  const window = new Window();
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    fetch: globalThis.fetch,
+  };
+  globalThis.window = window;
+  globalThis.document = window.document;
+  globalThis.localStorage = window.localStorage;
+  t.after(() => {
+    globalThis.window = previous.window;
+    globalThis.document = previous.document;
+    globalThis.localStorage = previous.localStorage;
+    globalThis.fetch = previous.fetch;
+  });
+
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    const payload = path === "/api/dashboard"
+      ? dashboard
+      : path.startsWith("/api/jobs")
+        ? jobs
+        : [];
+    return { ok: true, status: 200, json: async () => payload };
+  };
+
+  const { renderDashboard } = await import(
+    "../../src/resualign/static/app/dashboard-view.js"
+  );
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  await renderDashboard(container);
+  return container;
+}
+
+/* B7-F AC3：有服务端全库计数时，完成率 = aligned / jobs，与已载入条数无关。 */
+test("dashboard uses server-wide kpi.aligned for the completion rate", async (t) => {
+  const container = await mountDashboard(t, {
+    dashboard: {
+      kpi: { jobs: 800, aligned: 600, no_gap: 50 },
+      skill_gaps: [],
+      quick_continue: null,
+    },
+    /* 只载入 1 条，故意与服务端计数不一致：必须采信服务端。 */
+    jobs: [{ job_id: "j1", alignment_status: "succeeded", usable_diffs: 1 }],
+  });
+  const cell = container.querySelector('[data-kpi="aligned"]');
+  assert.match(cell.textContent, /600\s*\/\s*800/);
+  assert.match(cell.textContent, /完成率 75%/);
+  assert.match(cell.textContent, /全量口径/);
+  assert.match(cell.textContent, /无缺口 50/);
+  assert.doesNotMatch(cell.textContent, /仅统计已载入/);
+  /* AC5：链接与 aria-label 结构不回退。 */
+  const link = cell.querySelector("a.metric-link");
+  assert.equal(link.getAttribute("href"), "#/jobs");
+  assert.match(link.getAttribute("aria-label"), /已对齐/);
+});
+
+/* B7-F AC4：旧服务端没有 kpi.aligned 时退回已载入列表，并标注真实口径。 */
+test("dashboard marks loaded-only scope when kpi.aligned is absent", async (t) => {
+  const loaded = Array.from({ length: 500 }, (_, index) => ({
+    job_id: `j${index}`,
+    alignment_status: "succeeded",
+    usable_diffs: 1,
+  }));
+  const container = await mountDashboard(t, {
+    dashboard: { kpi: { jobs: 800 }, skill_gaps: [], quick_continue: null },
+    jobs: loaded,
+  });
+  const cell = container.querySelector('[data-kpi="aligned"]');
+  assert.match(cell.textContent, /仅统计已载入的 500 条/);
+  assert.match(cell.textContent, /500\s*\/\s*800/);
+  /* 500 / 800 = 62.5%，四舍五入 63%。 */
+  assert.match(cell.textContent, /完成率 63%/);
+  assert.doesNotMatch(cell.textContent, /全量口径/);
+});
+
 test("dashboard quick-continue renders all three alignment outcomes", async (t) => {
   const window = new Window();
   const previous = {

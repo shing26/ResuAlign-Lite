@@ -125,9 +125,99 @@ def test_dashboard_empty_state():
         "interview": 0,
         "offer": 0,
         "declined": 0,
+        "aligned": 0,
+        "no_gap": 0,
     }
     assert body["skill_gaps"] == []
     assert body["quick_continue"] is None
+
+
+def test_dashboard_aligned_counts_whole_library_beyond_first_page():
+    """B7-F：完成率分子是全库口径，不能被 /api/jobs?limit=500 截断。
+
+    构造 505 个岗位，只让最旧的一条（按 updated_at DESC 排在 500 条之外）
+    产出可用建议。旧前端按已载入的前 500 条重算会得到 0；接口必须报 1，
+    分母仍是全库的 505。
+    """
+    tenant = _tenant_id()
+    aligned = _create_job(
+        tenant, title="Aligned beyond page", jd_text="Aligned role text."
+    )
+    api_module._jobs.save_alignment(
+        tenant,
+        aligned["job_id"],
+        diffs=[{
+            "diff_id": "d0",
+            "type": "modify",
+            "original": "x",
+            "proposed": "y",
+            "provenance_state": "verified",
+        }],
+        alignment_status="succeeded",
+        usable_diffs=1,
+    )
+    for index in range(504):
+        _create_job(
+            tenant,
+            title=f"Idle {index}",
+            jd_text=f"Idle role text {index}.",
+        )
+    # 最旧 → ORDER BY updated_at DESC 的最后一条，落在第一页 500 条之外。
+    _set_updated_at(aligned["job_id"], time.time() - 100000.0)
+
+    page = client.get("/api/jobs?limit=500", headers=_auth_headers())
+    assert page.status_code == 200
+    page_jobs = page.json()
+    assert len(page_jobs) == 500
+    assert aligned["job_id"] not in {job["job_id"] for job in page_jobs}
+
+    kpi = client.get("/api/dashboard", headers=_auth_headers()).json()["kpi"]
+    assert kpi["jobs"] == 505
+    assert kpi.get("aligned") == 1, "aligned must be counted library-wide"
+    assert kpi.get("no_gap") == 0
+    assert kpi["aligned"] + kpi["no_gap"] <= kpi["jobs"]
+
+
+def test_dashboard_alignment_kpi_splits_usable_diffs_and_no_gap():
+    """succeeded 按 usable_diffs 分型：>=1 记 aligned，==0 记 no_gap；
+    未成功终态（failed/idle）两边都不计。"""
+    tenant = _tenant_id()
+    usable = _create_job(tenant, title="Usable", jd_text="Usable role text.")
+    api_module._jobs.save_alignment(
+        tenant,
+        usable["job_id"],
+        diffs=[
+            {"diff_id": "d0", "type": "modify", "original": "x",
+             "proposed": "y", "provenance_state": "verified"},
+            {"diff_id": "d1", "type": "add", "original": "",
+             "proposed": "z", "provenance_state": "verified"},
+        ],
+        alignment_status="succeeded",
+        usable_diffs=2,
+    )
+    no_gap = _create_job(tenant, title="No gap", jd_text="No gap role text.")
+    api_module._jobs.save_alignment(
+        tenant,
+        no_gap["job_id"],
+        diffs=[],
+        alignment_status="succeeded",
+        usable_diffs=0,
+    )
+    failed = _create_job(tenant, title="Failed", jd_text="Failed role text.")
+    api_module._jobs.save_alignment(
+        tenant,
+        failed["job_id"],
+        diffs=[],
+        alignment_status="failed",
+        usable_diffs=0,
+    )
+    _create_job(tenant, title="Idle", jd_text="Idle role text.")
+
+    kpi = client.get("/api/dashboard", headers=_auth_headers()).json()["kpi"]
+    assert kpi["jobs"] == 4
+    assert kpi.get("aligned") == 1
+    assert kpi.get("no_gap") == 1
+    assert kpi["aligned"] + kpi["no_gap"] <= kpi["jobs"]
 
 
 def test_dashboard_kpi_counts_and_followups():
@@ -394,6 +484,19 @@ def test_dashboard_is_tenant_scoped():
         jd_text="A role text.",
         jd_profile={"must_have_skills": ["Python"]},
     )
+    aligned_a = _create_job(
+        tenant_a, title="A aligned", jd_text="A aligned role text."
+    )
+    api_module._jobs.save_alignment(
+        tenant_a,
+        aligned_a["job_id"],
+        diffs=[{
+            "diff_id": "d0", "type": "modify", "original": "x",
+            "proposed": "y", "provenance_state": "verified",
+        }],
+        alignment_status="succeeded",
+        usable_diffs=1,
+    )
     api_module._resumes.create_master_resume(tenant_a, "A resume", "content")
 
     assert (
@@ -417,9 +520,18 @@ def test_dashboard_is_tenant_scoped():
         "interview": 0,
         "offer": 0,
         "declined": 0,
+        "aligned": 0,
+        "no_gap": 0,
     }
     assert body["skill_gaps"] == []
     assert body["quick_continue"] is None
+
+    # B7-F：B 的全 0 不能靠 A 的计数被漏算——A 自己看仍是全库口径。
+    kpi_a = client.get(
+        "/api/dashboard", headers=_auth_headers()
+    ).json()["kpi"]
+    assert kpi_a["jobs"] == 2
+    assert kpi_a["aligned"] == 1
 
 
 def test_dashboard_quality_summary_in_response():

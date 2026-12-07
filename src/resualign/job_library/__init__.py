@@ -1826,6 +1826,9 @@ class JobLibraryStore(_SqliteStore):
                     else None
                 ),
                 "alignment_status": alignment_status,
+                # B7-F: dashboard 完成率分子必须能在全库投影上直接聚合，
+                # 不能靠前端再取一页 /api/jobs?limit=500 重算。
+                "usable_diffs": usable_diffs,
                 "alignment_reason": _derive_alignment_reason(
                     alignment_status,
                     row["alignment_reason"],

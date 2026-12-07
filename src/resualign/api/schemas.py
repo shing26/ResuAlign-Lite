@@ -443,6 +443,12 @@ class DashboardKPI(BaseModel):
     interview: int = 0
     offer: int = 0
     declined: int = 0
+    # B7-F: library-wide alignment counters. ``aligned`` counts succeeded
+    # rows with usable_diffs>=1; ``no_gap`` counts succeeded rows whose
+    # usable_diffs is 0. Both are computed over the whole tenant library,
+    # independent of any list pagination.
+    aligned: int = 0
+    no_gap: int = 0
 
 
 class SkillGapItem(BaseModel):
