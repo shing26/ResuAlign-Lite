@@ -4444,7 +4444,7 @@
     "/api/dashboard": {
       "get": {
         "summary": "Get Dashboard",
-        "description": "Return aggregated KPI, skill-gap, and quick-continue data.\n\n- ``kpi.resumes`` counts the tenant's master resumes.\n- ``kpi.jobs`` counts the tenant's library jobs; applied/interview/offer\n  use the historical peak stage (offer_at > applied_at > current status),\n  while declined stays the current withdrawn count.\n- ``skill_gaps`` ranks the frequencies of ``must_have_skills`` across\n  all job JD profiles, descending (top 8).\n- ``quick_continue`` is the most recently updated job whose\n  ``alignment_status`` is not ``succeeded``; when every job is\n  finished, it falls back to the most recently updated job.",
+        "description": "Return aggregated KPI, skill-gap, and quick-continue data.\n\n- ``kpi.resumes`` counts the tenant's master resumes.\n- ``kpi.jobs`` counts the tenant's library jobs; applied/interview/offer\n  use the historical peak stage (offer_at > applied_at > current status),\n  while declined stays the current withdrawn count.\n- ``kpi.aligned`` / ``kpi.no_gap`` split the succeeded jobs by usable\n  diffs (>=1 vs 0). Both are library-wide counts over the same rows as\n  ``kpi.jobs``, so the dashboard completion rate never depends on how\n  many rows the client's ``/api/jobs`` page happened to load.\n- ``skill_gaps`` ranks the frequencies of ``must_have_skills`` across\n  all job JD profiles, descending (top 8).\n- ``quick_continue`` is the most recently updated job whose\n  ``alignment_status`` is not ``succeeded``; when every job is\n  finished, it falls back to the most recently updated job.",
         "operationId": "get_dashboard_api_dashboard_get",
         "parameters": [
           {
@@ -4845,6 +4845,16 @@
           "declined": {
             "type": "integer",
             "title": "Declined",
+            "default": 0
+          },
+          "aligned": {
+            "type": "integer",
+            "title": "Aligned",
+            "default": 0
+          },
+          "no_gap": {
+            "type": "integer",
+            "title": "No Gap",
             "default": 0
           }
         },
