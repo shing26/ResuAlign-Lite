@@ -62,6 +62,15 @@ test("funnel result column renders Chinese labels, rejected is not withdrawn", (
   assert.doesNotMatch(html, /<td>withdrawn<\/td>/);
 });
 
+test("funnel keeps rejected terminal: no interview/offer exit buttons", () => {
+  const html = funnelHtml({
+    ...FUNNEL,
+    applications: [{ ...FUNNEL.applications[0], status: "rejected" }],
+  });
+  assert.match(html, /<td>拒信<\/td>/);
+  assert.doesNotMatch(html, /data-action="application-outcome"/);
+});
+
 test("funnel with no applications renders a hint", () => {
   const html = funnelHtml({ counts: { jobs: 0 }, rates: {}, applications: [], note: "" });
   assert.match(html, /还没有记录投递/);

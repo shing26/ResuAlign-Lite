@@ -2693,6 +2693,10 @@ class JobLibraryStore(_SqliteStore):
                 ).fetchone()
                 if existing is None:
                     return None
+                if canonical_status(existing["status"]) == "rejected" and value != "rejected":
+                    raise UserStoreError(
+                        "Rejected application is terminal; revive the job first"
+                    )
                 conn.execute(
                     "UPDATE job_applications SET status = ?, outcome_at = ?,"
                     " notes = ?, updated_at = ?"

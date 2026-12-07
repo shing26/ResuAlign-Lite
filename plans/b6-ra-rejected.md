@@ -165,3 +165,27 @@ jobStage= draft draft= 1 rejected= undefined
 ### 已知范围外观察
 
 无。v1.2 已把岗位大厅的 rejected 分桶补齐。
+
+## 合并后跟进（2026-12-07，独立 Verifier 发现 AC4 漏洞）
+
+PR #222 合并（`6a21ea9`）后，独立 Verifier 报告 AC4 未完全满足：
+`PATCH /api/jobs/{id}/application` 直接调用
+`update_job_application_outcome`，只校验状态枚举、不做状态转移校验，
+因此已「拒信」的 application 可被改成 interview/offer 并回写
+`library_jobs.status`，绕过 revive；漏斗 rejected 行也仍渲染
+「面试/Offer」按钮。这是 base 上 withdrawn 既有洞的同类复制，按 AC4
+「rejected 是终态」在 follow-up 修复。
+
+- 后端 `update_job_application_outcome`：已存在 application 的 canonical
+  状态为 rejected 且目标不是 rejected → `UserStoreError`（路由映射 422）。
+- 前端 `funnelHtml`：rejected 行不再渲染退出按钮（保留结果列「拒信」）。
+- 回归测试：
+  `tests/api/test_job_applications_api.py::test_rejected_application_is_terminal_for_outcome_patch`
+  与 `tests/frontend/application-funnel.test.mjs`「funnel keeps rejected
+  terminal」。
+- 行为级红（只回退上述两处实现，保留测试）：后端 `assert 200 == 422`；
+  前端 rejected 行仍出现 `data-action="application-outcome"`。恢复后
+  后端 17 passed、前端 5 passed。
+
+修复分支 `b6-ra-rejected-followup`，基于已合并的 `origin/main`（`6a21ea9`），
+不改 schema/迁移，不触碰历史数据。

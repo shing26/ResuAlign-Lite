@@ -316,6 +316,39 @@ def test_patch_rejected_syncs_the_existing_application():
     assert _funnel_applications() == 1
 
 
+def test_rejected_application_is_terminal_for_outcome_patch():
+    """B6-RA AC4: the outcome PATCH cannot leave rejected without a revive."""
+    job = _job()
+    client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    rejected = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "rejected", "outcome_at": "2026-12-07"},
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    for status in ("applied", "interview", "offer", "withdrawn"):
+        response = client.patch(
+            "/api/jobs/" + job["job_id"] + "/application",
+            json={"status": status},
+        )
+        assert response.status_code == 422, (status, response.text)
+        assert "terminal" in response.json()["detail"]
+
+    application = _application(job["job_id"]).json()
+    assert application["status"] == "rejected"
+    assert application["outcome_at"] == "2026-12-07"
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "rejected"
+
+    again = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "rejected"},
+    )
+    assert again.status_code == 200, again.text
+
+
 def test_patch_rejected_on_draft_is_rejected_and_creates_nothing():
     """draft → 拒信 has no delivery fact: 422, no application, status intact."""
     job = _job()
