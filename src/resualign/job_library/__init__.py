@@ -2637,6 +2637,20 @@ class JobLibraryStore(_SqliteStore):
                         ),
                     )
                 else:
+                    current_status = canonical_status(job["status"])
+                    if (
+                        canonical_status(existing["status"]) == "rejected"
+                        and current_status in ("applied", "interview", "offer")
+                    ):
+                        # Issue #224: an explicit revive already moved the job
+                        # back to an active stage; align the fact source so the
+                        # funnel does not stay stuck on the terminal rejection.
+                        conn.execute(
+                            "UPDATE job_applications SET status = ?,"
+                            " updated_at = ?"
+                            " WHERE tenant_id = ? AND job_id = ?",
+                            (current_status, now, tenant_id, job_id),
+                        )
                     conn.execute(
                         "UPDATE job_applications SET version_id = ?,"
                         " final_draft_version = ?, draft_sha256 = ?, channel = ?,"

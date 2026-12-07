@@ -349,6 +349,37 @@ def test_rejected_application_is_terminal_for_outcome_patch():
     assert again.status_code == 200, again.text
 
 
+def test_revive_rejected_job_to_applied_aligns_application():
+    """Issue #224: revive 到已投递后事实源不能停在 rejected."""
+    job = _job()
+    client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    rejected = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "rejected", "outcome_at": "2026-12-07"},
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    assert canonical_status(revived.json()["status"]) == "applied"
+    application = _application(job["job_id"]).json()
+    assert application["status"] == "applied"
+
+    interview = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "interview"},
+    )
+    assert interview.status_code == 200, interview.text
+    assert interview.json()["status"] == "interview"
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "interview"
+
+
 def test_patch_rejected_on_draft_is_rejected_and_creates_nothing():
     """draft → 拒信 has no delivery fact: 422, no application, status intact."""
     job = _job()
