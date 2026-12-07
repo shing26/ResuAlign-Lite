@@ -189,3 +189,16 @@ PR #222 合并（`6a21ea9`）后，独立 Verifier 报告 AC4 未完全满足：
 
 修复分支 `b6-ra-rejected-followup`，基于已合并的 `origin/main`（`6a21ea9`），
 不改 schema/迁移，不触碰历史数据。
+
+**follow-up 本地门禁（`f52bb9a`）**：
+
+| 命令 | 结果 |
+| --- | --- |
+| `pytest tests/ -q --cov=resualign --cov-fail-under=85` | **1507 passed, 7 skipped, 89.32%** |
+| `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **717 passed** |
+| `node tests/frontend/imports-check.mjs` | import graph OK |
+| `node --input-type=module --check < format.js` | OK |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | All checks passed |
+| modgraph `--check` / `make_readme_figures.py --check` | 通过 / exit 0 |
+
+CI（PR #223）Stage 1–6 全部 pass。独立 Verifier 复核另行记录。
