@@ -138,8 +138,11 @@ def test_job_library_migrates_legacy_db_and_keeps_data(tmp_path):
     # the surviving set is 1..28 plus {30, 35, 37, 38, 39, 42} (42: last_alignment_error, Phase 3)
     # {43} (alignment_metrics + application_result, quality attribution)、
     # {44} (deadline)、{45} (usable_diffs, #111/ADR-0041) 与
-    # {46} (alignment_reason, #167) follow.
-    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49}
+    # {46} (alignment_reason, #167) follow, then {47} (resume×job vector
+    # tables, ADR-0065)、{48} (final draft versions, ADR-0066)、
+    # {49} (application fact source, ADR-0067) 与 {50} (rejected diff ids,
+    # B8-F skip persistence).
+    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 
 
 def test_upgrade_keeps_historical_alignment_artifacts(tmp_path):
@@ -250,7 +253,7 @@ def test_fresh_job_library_db_records_migrations_as_applied(tmp_path):
         tenant_id="t1", title="Fresh", jd_text="Python backend."
     )
     assert job["alignment_status"] == "idle"
-    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49}
+    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 
 
 def test_migrated_legacy_db_supports_workbench_columns(tmp_path):

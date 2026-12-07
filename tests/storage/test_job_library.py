@@ -483,6 +483,7 @@ def test_update_whitelist_and_expected_payload_are_in_sync(db_path):
         "analysis_ready",
         "status_canonical",
         "status_label",
+        "rejected_diff_ids",
         "created_at",
         "updated_at",
     }

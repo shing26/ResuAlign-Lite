@@ -1155,7 +1155,40 @@ function provenanceBadgeIcon(stateKey) {
  * provenance_state 多为 verified——不能当作「零幻觉门禁拦截」展示，也没有
  * 可采纳的内容。 */
 
-export function diffCard(diff, index, jobId) {
+/* B8-F：跳过态持久化在 library_jobs.rejected_diff_ids_json，工作台通过
+ * session.job.rejected_diff_ids 恢复。这里集中做「已跳过 id 集合」与
+ * 「待处理计数排除跳过项」两个纯函数，供 diffCard / diffList 与测试复用。 */
+export function rejectedDiffIdSet(value) {
+  const list = Array.isArray(value) ? value : [];
+  return new Set(
+    list.map((item) => String(item ?? "").trim()).filter(Boolean),
+  );
+}
+
+export function diffReviewCounts(diffs, acceptedIds, rejectedIds) {
+  const accepted = acceptedIds instanceof Set ? acceptedIds : new Set(acceptedIds || []);
+  const rejected = rejectedIds instanceof Set
+    ? rejectedIds
+    : rejectedDiffIdSet(rejectedIds);
+  const list = Array.isArray(diffs) ? diffs : [];
+  let acceptedCount = 0;
+  let skippedCount = 0;
+  for (const diff of list) {
+    const id = String((diff && diff.diff_id) || "");
+    if (!id) continue;
+    /* 已采纳优先：同一 id 不应同时计入跳过（互斥由后端 409 保证）。 */
+    if (accepted.has(id)) acceptedCount += 1;
+    else if (rejected.has(id)) skippedCount += 1;
+  }
+  return {
+    total: list.length,
+    accepted: acceptedCount,
+    skipped: skippedCount,
+    pending: Math.max(0, list.length - acceptedCount - skippedCount),
+  };
+}
+
+export function diffCard(diff, index, jobId, rejected = false) {
   const diffId = diff.diff_id || `diff-${index}`;
   const type = diff.type || "modify";
   const provenance = diff.provenance || diff.provenance_quote || "";
@@ -1233,11 +1266,12 @@ export function diffCard(diff, index, jobId) {
       ? renderInlineDiffSide(originalText, proposedText, "proposed")
       : esc(proposedText);
   return `
-    <article class="diff-card ${invalid ? "diff-card--invalid" : ""}" data-diff-id="${esc(diffId)}" data-diff-index="${index}">
+    <article class="diff-card ${invalid ? "diff-card--invalid" : ""}${rejected ? " is-rejected" : ""}" data-diff-id="${esc(diffId)}" data-diff-index="${index}">
       <div class="diff-card__head">
         <div class="diff-card__type">
           <span class="badge ${invalid ? "badge-amber" : noop ? "badge-gray" : "badge-blue"}">${esc(typeLabel)}</span>
           ${diffSectionBadge(diff)}
+          ${rejected ? '<span class="badge badge-gray" data-diff-rejected>已跳过</span>' : ""}
           ${!invalid && !noop && diff.confidence && CONFIDENCE_LABELS[diff.confidence]
             ? `<span class="badge ${CONFIDENCE_BADGE_CLASS[diff.confidence]}" data-confidence-badge="${esc(diff.confidence)}">${CONFIDENCE_LABELS[diff.confidence]}</span>`
             : ""}
@@ -1262,7 +1296,7 @@ export function diffCard(diff, index, jobId) {
             ? `<div class="diff-card__reason" data-diff-reason>${esc(reasonText)}</div>`
             : ""}
       ${provenance ? `<div class="provenance-quote" data-provenance-quote><span class="small muted">原文依据（摘录）</span>${esc(provenance)}</div>` : ""}
-      <div class="diff-card__actions" data-diff-actions>
+      <div class="diff-card__actions" data-diff-actions${rejected ? " hidden" : ""}>
         ${noop
           ? `<span class="small muted" data-diff-noop-note>原文未改动，无需操作</span>`
           : `${invalid ? "" : `<button class="btn btn-primary btn-sm" data-action="accept-bullet" data-id="${esc(jobId)}" data-diff-id="${esc(diffId)}">${ICON_CHECK} 采纳</button>`}
@@ -1277,6 +1311,17 @@ export function diffList(session, jobId) {
   const alignment = (session && session.alignment) || {};
   const diffs = alignment.diffs || [];
   const invalid = alignment.invalid_diffs || [];
+  /* B8-F：跳过态来自后端持久化的 job.rejected_diff_ids（刷新/重进工作台
+   * 后仍然有效）；只有当前 diffs 里的 id 会被后端接受，未知 id 忽略。 */
+  const rejectedIds = rejectedDiffIdSet(
+    session && session.job ? session.job.rejected_diff_ids : [],
+  );
+  const rejectedCount = diffs.filter((diff) =>
+    rejectedIds.has(String((diff && diff.diff_id) || "")),
+  ).length;
+  const rejectedSummary = rejectedCount
+    ? `<div class="small muted" data-wb-skip-summary>已跳过 ${rejectedCount} 条建议</div>`
+    : "";
   /* 后端 invalid_diffs 混装两类条目（api/services/alignment_rules.py:28-41,
    * 135-148）：① 真·内容/零幻觉门禁拦截（missing / fabricated / 无来源新增 /
    * 条目数越界）；② Phase A2 过滤的 no-op（原文 == 建议），其 provenance_state
@@ -1354,9 +1399,16 @@ export function diffList(session, jobId) {
       </div>`;
   }
   const validCards = diffs
-    .map((diff, index) => diffCard(diff, index, jobId))
+    .map((diff, index) =>
+      diffCard(
+        diff,
+        index,
+        jobId,
+        rejectedIds.has(String((diff && diff.diff_id) || "")),
+      ),
+    )
     .join("");
-  return `<div class="diff-card-list" data-diff-list>${validCards}${invalidSections}</div>`;
+  return `<div class="diff-card-list" data-diff-list>${rejectedSummary}${validCards}${invalidSections}</div>`;
 }
 
 export function alignmentControls(session, resumes, jobId) {

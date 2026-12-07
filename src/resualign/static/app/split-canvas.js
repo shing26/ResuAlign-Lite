@@ -268,7 +268,32 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
    * 必须明说（否则用户会以为「库里就这么多」）。没顶到就是全量，不打扰。 */
   const jobsCapped =
     Array.isArray(jobs) && jobs.length >= WORKBENCH_JOBS_LIMIT;
-  const pendingCount = Math.max(0, diffs.length - acceptedCount);
+  /* B8-F：跳过态由后端持久化在 job.rejected_diff_ids。会话里的 job 快照可能
+   * 早于本次跳过，因此优先用本次渲染拿到的新鲜岗位列表，并回写到会话快照，
+   * 让 format.js 的 diffList 同步恢复跳过态。待处理计数排除跳过项。 */
+  const freshRejectJob = Array.isArray(jobs)
+    ? jobs.find((item) => item && item.job_id === jobId)
+    : null;
+  const rejectedSource =
+    freshRejectJob && Array.isArray(freshRejectJob.rejected_diff_ids)
+      ? freshRejectJob.rejected_diff_ids
+      : Array.isArray(job.rejected_diff_ids)
+        ? job.rejected_diff_ids
+        : [];
+  const rejectedDiffIds = [
+    ...new Set(
+      rejectedSource.map((id) => String(id || "").trim()).filter(Boolean),
+    ),
+  ];
+  if (job) job.rejected_diff_ids = rejectedDiffIds;
+  const rejectedIdSet = new Set(rejectedDiffIds);
+  const rejectedCount = diffs.filter((diff) =>
+    rejectedIdSet.has(String((diff && diff.diff_id) || "")),
+  ).length;
+  const pendingCount = Math.max(
+    0,
+    diffs.length - acceptedCount - rejectedCount,
+  );
   /* invalid_diffs 混装两类条目（后端 api/services/alignment_rules.py:28-41,
    * 135-148）：真·门禁拦截项 + Phase A2 的 no-op（原文 == 建议）。
    * 头部/按钮只把前者叫「被门禁拦截」；no-op 单独表述为「原文未改动」。
@@ -369,7 +394,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <div class="wb-tags">${tagItems.map((tag) => `<span class="tag">${esc(tag)}</span>`).join("")}</div>
         </div>
         <div class="wb-context-actions">
-          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(blockedCount)} 条建议被门禁拦截 · 0 条可用建议${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""}` : `${esc(diffs.length)} 条改写建议${blockedCount ? ` · ${esc(blockedCount)} 条被门禁拦截` : ""}${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳`}</span>
+          <span class="status-line">${alignment.status === "succeeded" && diffs.length ? '<span class="dot dot-success" aria-hidden="true"></span>' : ""}${alignmentFailed ? `${esc(blockedCount)} 条建议被门禁拦截 · 0 条可用建议${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""}` : `${esc(diffs.length)} 条改写建议${blockedCount ? ` · ${esc(blockedCount)} 条被门禁拦截` : ""}${noopCount ? ` · ${esc(noopCount)} 条原文未改动` : ""} · ${esc(acceptedCount)} 已采纳 · ${esc(pendingCount)} 待采纳${rejectedCount ? ` · ${esc(rejectedCount)} 已跳过` : ""}`}</span>
           <select class="input input-sm" data-job-switcher aria-label="切换岗位">
             ${jobs.map((item) => `<option value="${esc(item.job_id)}" ${item.job_id === jobId ? "selected" : ""}>${esc(item.title)}${item.company ? ` · ${esc(item.company)}` : ""}</option>`).join("")}
           </select>
@@ -419,6 +444,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
               : `<div class="align-metrics">
               <div class="align-metric"><b>${esc(diffs.length)}</b><span>改写建议</span></div>
               <div class="align-metric"><b>${esc(acceptedCount)}</b><span>已采纳</span></div>
+              ${rejectedCount ? `<div class="align-metric"><b>${esc(rejectedCount)}</b><span>已跳过</span></div>` : ""}
               <div class="align-metric"><b>${esc(pendingCount)}</b><span>待采纳</span></div>
               <div class="align-metric"><b>${alignment.eval_score && alignment.eval_score.hallucination_detected === false ? "通过" : alignment.eval_score && alignment.eval_score.hallucination_detected === true ? "风险" : "—"}</b><span>幻觉检测</span></div>
             </div>`}

@@ -3020,12 +3020,45 @@ const actions = {
   "reject-bullet": async (button) => {
     const jobId = button.dataset.id;
     const diffId = button.dataset.diffId;
+    if (!jobId || !diffId) return;
     const app = $("#app-router-view");
     const card = $(`[data-diff-id="${CSS.escape(diffId)}"]`, app);
+    /* B8-F：跳过必须落库，刷新/重进工作台后才不会复活。成功前不改卡片，
+     * 失败时保留全部操作入口；成功后交给工作台按 job.rejected_diff_ids 重绘。 */
+    button.disabled = true;
+    let result;
+    try {
+      result = await api(
+        `/api/jobs/${encodeURIComponent(jobId)}/workbench/reject`,
+        {
+          method: "POST",
+          body: JSON.stringify({ diff_ids: [diffId] }),
+        },
+      );
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, "error");
+      return;
+    }
+    const rejected = Array.isArray(result && result.rejected_diff_ids)
+      ? result.rejected_diff_ids
+      : [];
+    if (!rejected.includes(diffId)) {
+      /* 未知 id 被后端忽略（不在当前 diffs 中）：不要假装已跳过。 */
+      button.disabled = false;
+      toast("该条建议不在当前对齐结果中", "error");
+      return;
+    }
     if (card) {
       card.classList.add("is-rejected");
-      card.querySelector("[data-diff-actions]").hidden = true;
-      toast("已忽略该条建议", "info");
+      const actions = card.querySelector("[data-diff-actions]");
+      if (actions) actions.hidden = true;
+    }
+    toast("已跳过该条建议", "info");
+    try {
+      await refreshOptimizerFromJob(jobId);
+    } catch {
+      /* 重绘失败不影响已落库的跳过态，下次进入工作台会恢复。 */
     }
   },
   "polish-bullet": async (button) => {

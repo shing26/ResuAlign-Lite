@@ -1,6 +1,7 @@
 """API tests for master resume management and the application workspace,
 plus the Single-Job Workspace endpoints."""
 
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -754,3 +755,166 @@ def test_cached_diagnosis_falls_back_to_master_resume_snapshot():
         )
         is None
     )
+
+
+# ---------------------------------------------------------------------------
+# B8-F: skipped workbench suggestions are persisted per job
+# ---------------------------------------------------------------------------
+
+_SKIPPABLE_DIFFS = [
+    {
+        "diff_id": "diff-a",
+        "section": "工作经历",
+        "type": "modify",
+        "original": "Python developer.",
+        "proposed": "Python developer with Redis caching.",
+        "reason": "JD match",
+        "confidence": "high",
+        "provenance": "Python developer.",
+        "provenance_state": "verified",
+    },
+    {
+        "diff_id": "diff-b",
+        "section": "项目经历",
+        "type": "modify",
+        "original": "Built services.",
+        "proposed": "Built FastAPI services with 20k QPS.",
+        "reason": "JD match",
+        "confidence": "medium",
+        "provenance": "Built services.",
+        "provenance_state": "verified",
+    },
+]
+
+
+def _seed_alignment(job, diffs=None):
+    api_module._jobs.save_alignment(
+        job["tenant_id"],
+        job["job_id"],
+        diffs=list(_SKIPPABLE_DIFFS if diffs is None else diffs),
+        alignment_status="succeeded",
+    )
+
+
+def _reject(job_id, diff_ids, headers=None):
+    return client.post(
+        f"/api/jobs/{job_id}/workbench/reject",
+        json={"diff_ids": diff_ids},
+        headers=headers or _auth_headers(),
+    )
+
+
+def test_rejected_diff_ids_default_empty():
+    job = _create_library_job()
+    r = client.get(f"/api/jobs/{job['job_id']}", headers=_auth_headers())
+    assert r.status_code == 200
+    assert r.json()["rejected_diff_ids"] == []
+
+
+def test_legacy_db_upgrade_adds_rejected_column_default_empty(tmp_path):
+    """Migration 50 upgrades a pre-existing database to an empty skip set."""
+    db_path = tmp_path / "legacy-rejected.db"
+    store = JobLibraryStore(db_path=db_path)
+    created = store.create_job(
+        "legacy-tenant", title="Legacy", jd_text="Python backend"
+    )
+    store.close_all_connections()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "DELETE FROM schema_migrations"
+            " WHERE store = 'JobLibraryStore' AND version = 50"
+        )
+        conn.execute(
+            "ALTER TABLE library_jobs DROP COLUMN rejected_diff_ids_json"
+        )
+    upgraded = JobLibraryStore(db_path=db_path)
+    try:
+        reloaded = upgraded.get_job("legacy-tenant", created["job_id"])
+        assert reloaded is not None
+        assert reloaded["rejected_diff_ids"] == []
+    finally:
+        upgraded.close_all_connections()
+
+
+def test_reject_persists_and_is_idempotent_union():
+    job = _create_library_job()
+    _seed_alignment(job)
+    # Open the workstation session before rejecting: the stored session job
+    # snapshot must be refreshed too so re-pulling it restores the skip state.
+    opened = client.get(
+        f"/api/workspace/session/{job['job_id']}", headers=_auth_headers()
+    )
+    assert opened.status_code == 200
+    assert opened.json()["job"]["rejected_diff_ids"] == []
+
+    r = _reject(job["job_id"], ["diff-a"])
+    assert r.status_code == 200
+    assert r.json() == {"rejected_diff_ids": ["diff-a"]}
+
+    # Re-submitting the same id (plus an unknown one) stays a union.
+    r = _reject(job["job_id"], ["diff-a", "diff-a", "not-a-diff"])
+    assert r.status_code == 200
+    assert r.json() == {"rejected_diff_ids": ["diff-a"]}
+
+    r = _reject(job["job_id"], ["diff-b"])
+    assert r.status_code == 200
+    assert r.json() == {"rejected_diff_ids": ["diff-a", "diff-b"]}
+
+    detail = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert detail["rejected_diff_ids"] == ["diff-a", "diff-b"]
+
+    # A fresh workbench session read restores the same persisted skip state.
+    session = client.get(
+        f"/api/workspace/session/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert session["job"]["rejected_diff_ids"] == ["diff-a", "diff-b"]
+
+
+def test_reject_ignores_unknown_ids():
+    job = _create_library_job()
+    _seed_alignment(job)
+    r = _reject(job["job_id"], ["missing-diff"])
+    assert r.status_code == 200
+    assert r.json() == {"rejected_diff_ids": []}
+    detail = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert detail["rejected_diff_ids"] == []
+
+
+def test_reject_is_tenant_scoped():
+    job = _create_library_job()
+    _seed_alignment(job)
+    r = _reject(job["job_id"], ["diff-a"], headers=_other_headers())
+    assert r.status_code == 404
+    detail = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert detail["rejected_diff_ids"] == []
+
+
+def test_reject_accepted_diff_returns_409():
+    job = _create_library_job()
+    _seed_alignment(job)
+    saved = api_module._jobs.save_final_draft(
+        job["tenant_id"],
+        job["job_id"],
+        "Python developer with Redis caching.",
+        accepted_diff_ids=["diff-a"],
+    )
+    assert saved is not None
+
+    r = _reject(job["job_id"], ["diff-a"])
+    assert r.status_code == 409
+    assert "已采纳" in r.json()["detail"]
+    detail = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert detail["rejected_diff_ids"] == []
+
+    # Mutual exclusion is per diff: an unaccepted id is still skippable.
+    r = _reject(job["job_id"], ["diff-b"])
+    assert r.status_code == 200
+    assert r.json() == {"rejected_diff_ids": ["diff-b"]}
