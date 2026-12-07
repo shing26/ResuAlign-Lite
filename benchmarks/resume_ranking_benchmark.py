@@ -311,19 +311,27 @@ def rank_time_order(jobs: dict[str, dict]) -> list[tuple[str, float]]:
 # --------------------------------------------------------------------------- #
 # labels: import
 # --------------------------------------------------------------------------- #
-def import_sheet(sheet_path: Path, meta_path: Path, out_path: Path) -> None:
+def import_sheet(
+    sheet_path: Path,
+    meta_path: Path,
+    out_path: Path,
+    allow_proxy_draft: bool = False,
+) -> None:
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     resume_a = meta["resume_a"]
     resume_b = meta["resume_b"]
 
     items = []
     problems = []
+    proxy_draft_rows = []
     with sheet_path.open(encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             index = (row.get("序号") or "").strip()
             job_id = (row.get("job_id") or "").strip()
             raw_a = (row.get("简历A相关(0/1)") or "").strip()
             raw_b = (row.get("简历B相关(0/1)") or "").strip()
+            if (row.get("备注") or "").strip().startswith("proxy 预填"):
+                proxy_draft_rows.append(index)
             if not job_id:
                 problems.append("row %s: missing job_id" % index)
                 continue
@@ -345,6 +353,12 @@ def import_sheet(sheet_path: Path, meta_path: Path, out_path: Path) -> None:
         raise SystemExit(
             "annotation incomplete: %d problem(s)\n- " % len(problems)
             + "\n- ".join(problems[:20])
+        )
+    if proxy_draft_rows and not allow_proxy_draft:
+        raise SystemExit(
+            "拒绝导入：%d 行备注为 proxy 草稿（前 3 个序号：%s）。\n"
+            "这是 proxy 草稿不是人工标注；确要用请加 --allow-proxy-draft"
+            % (len(proxy_draft_rows), "、".join(proxy_draft_rows[:3]))
         )
     if len(items) < 40:
         raise SystemExit("only %d labelled items; the criteria require 40-60" % len(items))
@@ -368,6 +382,11 @@ def import_sheet(sheet_path: Path, meta_path: Path, out_path: Path) -> None:
     print("labels:", out_path)
     print("items:", len(items), "| positives:", positives,
           "| frozen_until:", labels["frozen_until"])
+    if proxy_draft_rows:
+        print(
+            "已按草稿导入 %d 行，标签含 proxy 推断，不可作为人工标注证据"
+            % len(proxy_draft_rows)
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -640,6 +659,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ADR-0065 ranking benchmark")
     parser.add_argument("--import-sheet", default=None)
     parser.add_argument("--meta", default=None, help="annotation-meta.json (import mode)")
+    parser.add_argument(
+        "--allow-proxy-draft",
+        action="store_true",
+        help="允许导入备注以“proxy 预填”开头的草稿行；标签含 proxy 推断，不可作为人工标注证据",
+    )
     parser.add_argument("--labels", default=str(LABELS_DEFAULT))
     parser.add_argument("--db", default=str(ROOT / "data" / "jobs.db"))
     parser.add_argument("--tenant", default="local")
@@ -660,7 +684,12 @@ def main() -> None:
     if args.import_sheet:
         sheet = Path(args.import_sheet)
         meta = Path(args.meta) if args.meta else sheet.parent / "annotation-meta.json"
-        import_sheet(sheet, meta, Path(args.labels))
+        import_sheet(
+            sheet,
+            meta,
+            Path(args.labels),
+            allow_proxy_draft=args.allow_proxy_draft,
+        )
         return
     run(args)
 
