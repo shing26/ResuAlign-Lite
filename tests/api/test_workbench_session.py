@@ -288,6 +288,53 @@ def test_analyze_requires_jd_text():
     assert r.status_code == 422
 
 
+def test_analyze_cap_rejection_does_not_queue_session():
+    """B9-F: the daily cap is judged before the session is written to queued."""
+    job = _create_job()
+    state = client.get(
+        f"/api/workspace/session/{job['job_id']}",
+        headers=_auth_headers(),
+    ).json()
+    session_id = state["session_id"]
+    user = client.get("/api/auth/me", headers=_auth_headers()).json()
+    api_module._settings_store.update_settings(
+        user["user_id"], {"daily_llm_cap": 0}
+    )
+    with patch(
+        "resualign.api.services.workbench._run_session_pipeline"
+    ) as pipeline_mock:
+        blocked = client.post(
+            f"/api/workbench/session/{session_id}/analyze",
+            headers=_auth_headers(),
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"]["code"] == "llm_daily_cap_reached"
+        pipeline_mock.assert_not_called()
+
+        # The rejection must not leave the session stuck in "queued": a
+        # queued state short-circuits retries before the cap check.
+        after = client.get(
+            f"/api/workbench/session/{session_id}",
+            headers=_auth_headers(),
+        ).json()
+        assert after["jd"]["status"] != "queued"
+        assert after["gap"]["status"] != "queued"
+
+        # Once the quota is available again, the same session queues normally.
+        api_module._settings_store.update_settings(
+            user["user_id"], {"daily_llm_cap": 5}
+        )
+        retried = client.post(
+            f"/api/workbench/session/{session_id}/analyze",
+            headers=_auth_headers(),
+        )
+        assert retried.status_code == 200
+        body = retried.json()
+        assert body["jd"]["status"] == "queued"
+        assert body["gap"]["status"] == "queued"
+        assert pipeline_mock.call_count == 1
+
+
 def test_polling_etag_returns_304():
     with patch("resualign.api.build_config", return_value=_config(api_key="")):
         state = client.post(
