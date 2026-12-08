@@ -6,23 +6,46 @@ let sidebarHost = null;
 let entries = [];
 let fillCore = null;
 let loadState = "idle";
+let currentResumeTitle = "";
 
 async function loadCore() {
   const url = chrome.runtime.getURL("fill-core.js");
   return import(url);
 }
 
+/* 主简历列表：走 background 的新消息，侧栏据此渲染下拉；401 的鉴权文案
+ * 由 background 统一给出，这里不重复判断状态码。 */
+async function loadResumeList() {
+  const config = await chrome.storage.local.get(["server", "token", "resumeId"]);
+  const response = await chrome.runtime.sendMessage({
+    type: "list-resumes",
+    server: config.server || "http://127.0.0.1:8000",
+    token: config.token || "",
+    resumeId: config.resumeId || "",
+  });
+  if (!response || !response.ok) {
+    throw new Error((response && response.error) || "主简历列表获取失败");
+  }
+  return {
+    options: response.resumes || [],
+    selectedResumeId: response.selectedResumeId || config.resumeId || "",
+  };
+}
+
 async function loadProfiles() {
-  const config = await chrome.storage.local.get(["server"]);
+  const config = await chrome.storage.local.get(["server", "token", "resumeId"]);
   const response = await chrome.runtime.sendMessage({
     type: "fetch-profile",
     server: config.server || "http://127.0.0.1:8000",
+    token: config.token || "",
+    resumeId: config.resumeId || "",
   });
   if (!response || !response.ok) {
     throw new Error((response && response.error) || "档案获取失败");
   }
   const core = await loadCore();
   entries = response.profiles.flatMap((p) => core.flattenProfile(p.profile));
+  currentResumeTitle = response.title || "";
   return { core, stale: response.profiles.some((p) => p.profile.stale) };
 }
 
@@ -85,6 +108,12 @@ function buildSidebar() {
     .ra-sidebar > [data-ra="entries"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .ra-sidebar h3 { flex: 0 0 auto; margin: 0 0 6px; font-size: 14px; }
     .ra-tip { flex: 0 0 auto; margin: 0 0 8px; color: var(--ra-text-muted); font-size: 12px; }
+    .ra-resume { flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+      margin: 0 0 8px; font-size: 12px; color: var(--ra-text-muted); }
+    .ra-resume[hidden] { display: none; }
+    .ra-resume select { flex: 1 1 auto; min-width: 0; padding: 4px 6px;
+      border: 1px solid var(--ra-border); border-radius: 6px;
+      background: var(--ra-surface); color: var(--ra-control-text); font: inherit; }
     .ra-group { font-weight: 600; margin: 8px 0 4px; color: var(--ra-accent-text); font-size: 12px; }
     .ra-entry { display: flex; justify-content: space-between; gap: 6px; width: 100%;
       border: 1px solid var(--ra-border); background: var(--ra-entry-surface); border-radius: 6px;
@@ -118,6 +147,10 @@ function buildSidebar() {
     <button class="ra-close" data-ra="close" title="收起">✕</button>
     <h3>ResuAlign 回填</h3>
     <p class="ra-tip">先点击网页上的输入框，再点下面的字段填入。</p>
+    <label class="ra-resume" data-ra="resume-field" hidden>
+      <span>主简历</span>
+      <select data-ra="resume"></select>
+    </label>
     <div data-ra="entries"></div>
     <div class="ra-actions">
       <button data-ra="next">跳下一个空框</button>
@@ -147,6 +180,21 @@ function buildSidebar() {
     startLoad();
   });
 
+  /* 切换主简历：由 background 持久化 resumeId 后重新拉取该份档案。 */
+  shadow.querySelector('[data-ra="resume"]').addEventListener("change", async (event) => {
+    const resumeId = event.target.value;
+    if (!resumeId) return;
+    const response = await chrome.runtime.sendMessage({
+      type: "select-resume",
+      resumeId,
+    });
+    if (!response || !response.ok) {
+      setStatus("主简历选择未能保存，请重试", "error");
+      return;
+    }
+    startLoad();
+  });
+
   shadow.querySelector('[data-ra="next"]').addEventListener("click", () => {
     if (!fillCore) return;
     const next = fillCore.nextEmptyInput(document, document.activeElement);
@@ -167,6 +215,21 @@ function buildSidebar() {
       count ? "" : "error",
     );
   });
+}
+
+/* 下拉选项：options 来自 background 的 list-resumes（已按更新时间降序）。 */
+function renderResumeOptions(options, selectedResumeId) {
+  const field = sidebarHost.shadowRoot.querySelector('[data-ra="resume-field"]');
+  const select = sidebarHost.shadowRoot.querySelector('[data-ra="resume"]');
+  select.innerHTML = "";
+  for (const option of options) {
+    const node = document.createElement("option");
+    node.value = option.resumeId;
+    node.textContent = option.title;
+    select.appendChild(node);
+  }
+  if (selectedResumeId) select.value = selectedResumeId;
+  field.hidden = options.length === 0;
 }
 
 /* 只填充既有面板的 entries 区；首次加载/重试都走这里，不销毁重建面板。 */
@@ -217,6 +280,10 @@ function setRetryVisible(visible) {
   sidebarHost.shadowRoot.querySelector('[data-ra="retry"]').hidden = !visible;
 }
 
+function setResumeDisabled(disabled) {
+  sidebarHost.shadowRoot.querySelector('[data-ra="resume"]').disabled = disabled;
+}
+
 function setBusy(busy) {
   const panel = sidebarHost.shadowRoot.querySelector(".ra-sidebar");
   if (!busy) {
@@ -235,25 +302,34 @@ async function startLoad() {
   panel.hidden = false;
   setBusy(true);
   setActionsDisabled(true);
+  setResumeDisabled(true);
   setRetryVisible(false);
   setStatus("");
   try {
+    const { options, selectedResumeId } = await loadResumeList();
+    renderResumeOptions(options, selectedResumeId);
     const { core, stale } = await loadProfiles();
     fillCore = core;
     renderEntries(core);
     loadState = "ready";
     setBusy(false);
     setActionsDisabled(false);
+    setResumeDisabled(false);
+    const titleSuffix = currentResumeTitle
+      ? ` · 当前简历：${currentResumeTitle}`
+      : "";
     setStatus(
       stale
-        ? "档案已过期（简历内容有改动），建议回简历中心重新生成"
-        : `已加载 ${entries.length} 个字段`,
+        ? `档案已过期（简历内容有改动），建议回简历中心重新生成${titleSuffix}`
+        : `已加载 ${entries.length} 个字段${titleSuffix}`,
       stale ? "warn" : "",
     );
   } catch (error) {
     loadState = "error";
     setBusy(false);
     setActionsDisabled(true);
+    // 列表已渲染时保留下拉，方便换一份简历重试。
+    setResumeDisabled(false);
     sidebarHost.shadowRoot.querySelector('[data-ra="entries"]').innerHTML = "";
     setStatus(error.message || "档案获取失败", "error");
     setRetryVisible(true);

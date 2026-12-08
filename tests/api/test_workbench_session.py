@@ -335,6 +335,56 @@ def test_analyze_cap_rejection_does_not_queue_session():
         assert pipeline_mock.call_count == 1
 
 
+def test_init_cap_rejection_does_not_create_queued_session():
+    """B10-F: session init judges the daily cap before creating the session.
+
+    A 429 used to leave a ``queued`` session in the registry, which kept the
+    workbench showing a run that never started even after the quota reset.
+    """
+    user = client.get("/api/auth/me", headers=_auth_headers()).json()
+    api_module._settings_store.update_settings(
+        user["user_id"], {"daily_llm_cap": 0}
+    )
+    payload = {"raw_jd": "Cap ordering backend role with Redis caching."}
+    before = len(api_module._session_store._sessions)
+    with patch(
+        "resualign.api.build_config", return_value=_config()
+    ), patch(
+        "resualign.api.services.workbench._run_session_pipeline"
+    ) as pipeline_mock:
+        blocked = client.post(
+            "/api/workbench/session/init",
+            json=payload,
+            headers=_auth_headers(),
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"]["code"] == "llm_daily_cap_reached"
+        pipeline_mock.assert_not_called()
+
+        # No session (queued or otherwise) may be left behind by the rejection.
+        assert len(api_module._session_store._sessions) == before
+        assert not any(
+            session.get("raw_jd") == payload["raw_jd"]
+            for session in api_module._session_store._sessions.values()
+        )
+
+        # Once the quota is available again, the same request succeeds.
+        api_module._settings_store.update_settings(
+            user["user_id"], {"daily_llm_cap": 5}
+        )
+        retried = client.post(
+            "/api/workbench/session/init",
+            json=payload,
+            headers=_auth_headers(),
+        )
+        assert retried.status_code == 202
+        state = retried.json()
+        assert state["session_id"]
+        assert (
+            api_module._session_store.get(state["session_id"]) is not None
+        )
+
+
 def test_polling_etag_returns_304():
     with patch("resualign.api.build_config", return_value=_config(api_key="")):
         state = client.post(
