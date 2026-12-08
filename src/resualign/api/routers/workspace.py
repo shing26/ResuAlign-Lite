@@ -136,6 +136,17 @@ def init_workbench_session(
             else f"paste:{len((req.resume_text or '').strip())}"
         ),
     }
+    start_pipeline = False
+    try:
+        start_pipeline = context.build_config().is_llm_configured
+    except Exception:
+        start_pipeline = False
+    # Fail before mutating the session registry: a 429 here must not leave a
+    # queued session behind, so the same request can succeed once the daily
+    # quota resets instead of being short-circuited by a stale "queued" row.
+    if start_pipeline:
+        context.enforce_daily_llm_cap(user["user_id"])
+
     session = context._session_store.create(
         user["user_id"],
         status="ready" if job else "initializing",
@@ -169,13 +180,7 @@ def init_workbench_session(
             {"stage": "created", "message": "Job created", "job_id": job["job_id"]},
         )
 
-    start_pipeline = False
-    try:
-        start_pipeline = context.build_config().is_llm_configured
-    except Exception:
-        start_pipeline = False
     if start_pipeline:
-        context.enforce_daily_llm_cap(user["user_id"])
         threading.Thread(
             target=context._workbench_service._run_session_pipeline,
             args=(session["session_id"],),
