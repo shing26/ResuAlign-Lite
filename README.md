@@ -8,7 +8,7 @@
 
 *Local-First Career Workbench with a Fail-Closed Resume Tailoring Gate*
 
-> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1450 passed / 70 ADR / 完整工作台）。
+> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1516 passed / 70 ADR / 完整工作台）。
 
 [![CI](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![Version](https://img.shields.io/badge/version-1.1.0-blue?style=flat-square)](./CHANGELOG.md) [![ADR](https://img.shields.io/badge/ADR-0001--0070-orange?style=flat-square)](./docs/adr/) [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
@@ -77,7 +77,7 @@ ResuAlign 把这三件事分别落到工程机制上：结构化 JD 画像 + 缺
 | **JD 画像与差距分析** | 结构化岗位画像 + 差距度量 | `jd_profiler`（画像）与 `gap_analyzer`（深度缺口报告）走 LLM；Ctrl+K 走零 LLM 的 `/api/quick-eval`——`local_fallback` 规则抽取 + `match_scorer` 秒出匹配分与缺口 top3，不建岗位 |
 | **分角色模型路由** | 五个角色分工调度 LLM | `role_router.py`：diagnose / profiler / gap_analyzer / editor / evaluator 各有超时与 token 预算；多活节点故障转移、连续失败熔断、进程内冷却 |
 | **单岗位工作台** | 对照编辑 + A4 预览双视图 | 建议卡带 provenance 徽标与置信度；SSE 流式推进并透出 LLM 失败码；采纳 / 跳过 / 单条润色 / 手工编辑；导出 md / json / pdf |
-| **统一求职工作台** | 列表 / 看板双视图 + 批量导入/预分析（ADR-0069） | 职位大厅与投递看板合并为单一 `#/jobs`：列表与看板共享筛选、视图记忆与详情深链，详情后退不重拉；五列状态机未投递 → 已投递 → 面试中 → Offer → 放弃；CSV 与 JD 正文目录批量导入，去重预检在分类之前（重复行 0 次 LLM 调用）；列表摘要投影 `GET /api/jobs?view=full\|summary`（ADR-0070）跳过 prematch、只回 `jd_excerpt`（≤500 字）与 audience / has_jd_profile / profile_skills |
+| **统一求职工作台** | 列表 / 看板双视图 + 批量导入/预分析（ADR-0069） | 职位大厅与投递看板合并为单一 `#/jobs`：列表与看板共享筛选、视图记忆与详情深链，详情后退不重拉；六态状态机：未投递 / 已投递 / 面试中 / 已拿Offer / 放弃 / 拒信；CSV 与 JD 正文目录批量导入，去重预检在分类之前（重复行 0 次 LLM 调用）；列表摘要投影 `GET /api/jobs?view=full\|summary`（ADR-0070）跳过 prematch、只回 `jd_excerpt`（≤500 字）与 audience / has_jd_profile / profile_skills |
 | **驾驶舱与复盘** | KPI、技能缺口、有效性对比 | 技能缺口排行来自真实岗位 JD 聚合；对齐 vs 未对齐简历的过筛率对比（样本不足只报计数，不给误导性比率） |
 | **网申回填扩展** | Chrome MV3 逐字段填充 | 读取本地结构化档案填网申表单，React/Vue 受控表单兼容，数据全程不出本机 |
 | **隐私与静态加密** | 数据不离机，密钥落盘加密 | SQLite WAL；API Key 以 Fernet 加密存储（ADR-0035，密钥独立文件——文档自陈这是「硬化而非沙箱」） |
@@ -247,7 +247,7 @@ python -m pytest tests/e2e --e2e
 python tests/e2e/playwright_smoke.py    # 假 LLM 冒烟：独立端口自启自停，不烧额度
 ```
 
-**测试基线**（2026-11-26 实测，全量 `python -m pytest tests/`）：**1450 passed / 7 skipped / 0 failed**。前端与扩展 `node --test` 同一轮 **657 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
+**测试基线**（2026-12-08 实测，全量 `python -m pytest tests/ -n 4`）：**1516 passed / 7 skipped / 0 failed**。前端与扩展 `node --test` 同一轮 **727 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
 
 CI 六阶段（`.github/workflows/ci.yml`）：
 
