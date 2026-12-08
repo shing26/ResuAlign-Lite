@@ -270,6 +270,10 @@ def analyze_workbench_session(
             status_code=422,
             detail="This job has no JD text to analyze",
         )
+    # Fail before mutating the session: a 429 here must leave the session
+    # untouched so the user can retry once the daily quota resets, instead of
+    # being short-circuited by the "already queued" branch above.
+    context.enforce_daily_llm_cap(user["user_id"])
     context._session_store.update(
         session_id,
         {
@@ -289,7 +293,6 @@ def analyze_workbench_session(
             },
         },
     )
-    context.enforce_daily_llm_cap(user["user_id"])
     threading.Thread(
         target=context._workbench_service._run_session_pipeline,
         args=(session_id,),
