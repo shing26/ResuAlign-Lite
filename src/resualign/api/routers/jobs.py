@@ -894,6 +894,20 @@ def run_workbench(job_id: str, req: WorkbenchRunRequest, request: Request, user:
     job = context._jobs.get_job(user['user_id'], job_id)
     if job is None:
         raise HTTPException(status_code=404, detail='Job not found')
+    # B12-RA：停等（前端只重置本地面板）后立刻重跑会让同一岗位串行跑两轮
+    # 完整流水线。这里在预留每日名额（_queue_job）与 LLM 预检之前短路：只要
+    # 当前钉住的注册任务仍在排队/运行，就显式 409 让用户等待，而不是悄悄
+    # 再付一轮费用。
+    pinned_job_id = job.get('workbench_job_id')
+    if pinned_job_id:
+        pinned = context._registry.get(
+            pinned_job_id, tenant_id=user['user_id']
+        )
+        if pinned is not None and pinned.status in ('queued', 'running'):
+            raise HTTPException(
+                status_code=409,
+                detail='该岗位已有对齐任务在运行，请等待完成后再重跑',
+            )
     resume = context._resumes.get_master_resume(user['user_id'], req.master_resume_id)
     if resume is None:
         raise HTTPException(status_code=404, detail='Master resume not found')

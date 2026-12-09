@@ -862,6 +862,92 @@ def test_alignment_metrics_run_and_adoption(tmp_path):
     assert empty["adoption_ratio"] is None
 
 
+def test_stale_run_cannot_overwrite_newer_workbench_product():
+    """B12-RA：停等后重跑（竞态下绕过 409）时，旧运行完成不得覆盖新一轮
+    产物，也不得向打开着的工作台推旧结果；注册任务本身仍算 succeeded。"""
+    job = _create_job()
+    resume = _create_resume()
+    live = client.get(
+        f"/api/workspace/session/{job['job_id']}", headers=_auth_headers()
+    ).json()
+
+    with patch("resualign.api._run_job"), patch(
+        "resualign.api.build_config", return_value=_config()
+    ):
+        queued = client.post(
+            f"/api/jobs/{job['job_id']}/workbench",
+            json={"master_resume_id": resume["resume_id"]},
+            headers=_auth_headers(),
+        )
+    assert queued.status_code == 202
+    stale_job_id = queued.json()["job_id"]
+
+    token = _auth_headers()["Authorization"].split(" ", 1)[1]
+    user = api_module._users.user_for_token(token)
+    newer_payload = {
+        "resume_text": "Python developer with FastAPI.",
+        "jd_text": job["jd_text"],
+        "jd_url": None,
+        "run_eval": False,
+        "granularity": "medium",
+        "prompt_focus": "balanced",
+        "custom_prompt": "",
+        "master_resume_id": resume["resume_id"],
+        "library_job_id": job["job_id"],
+    }
+    # 直接造出更新的运行 B 并把岗位钉到 B：模拟 409 检查与 _queue_job 之间
+    # 的竞态窗口，而不是走 HTTP 路径。
+    with patch("resualign.api._run_job"), patch(
+        "resualign.api.build_config", return_value=_config()
+    ):
+        newer_job_id = api_module._queue_job(
+            user, newer_payload, workbench=True
+        )
+    api_module._jobs.update_job(
+        user["user_id"], job["job_id"], workbench_job_id=newer_job_id
+    )
+
+    stale_diff = DiffItem(
+        type="modify",
+        original="Python developer.",
+        proposed="Python developer with Redis caching.",
+        reason="stale run",
+        confidence="high",
+        provenance="Python developer.",
+    )
+    stale_report = Report(
+        score=70,
+        skills=["Python"],
+        model="test-model",
+        jd_profile=JDProfile(must_have_skills=["Python"]),
+        gap_report=GapReport(missing_keywords=["Redis"]),
+        tailored_resume=TailoredResume(
+            sections={"experience": "A draft"},
+            diffs=[stale_diff],
+        ),
+        diffs=[stale_diff],
+    )
+    with patch("resualign.api.build_config", return_value=_config()), patch(
+        "resualign.api.run", return_value=stale_report
+    ):
+        api_module._run_job(stale_job_id)
+
+    persisted = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert persisted["draft"] != "A draft"
+    assert persisted["draft"] is None
+    assert persisted["diffs"] == []
+    assert api_module._registry.get(stale_job_id).status == "succeeded"
+
+    session = api_module._session_store.get(live["session_id"])
+    assert session is not None
+    result_events = [
+        item for item in session["events"] if item["event"] == "job.result"
+    ]
+    assert result_events == []
+
+
 def test_application_result_roundtrip_and_validation(tmp_path):
     """归因：合法枚举写入并透出、非法值 422、空串清除（clear-on-empty）。"""
     from resualign.job_library import APPLICATION_RESULTS, UserStoreError
