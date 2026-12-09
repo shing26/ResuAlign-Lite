@@ -1425,7 +1425,12 @@ def _run_job_holding_gate(job_id: str) -> None:
                 outcome = persist_alignment(
                     tenant_id, job_id, payload, result
                 )
-                _notify_alignment_outcome(tenant_id, payload, result, outcome)
+                # B12-RA：岗位已被更新的运行接管时 persist_alignment 返回
+                # None——产物与事件都留给新一轮，旧运行本身仍算成功完成。
+                if outcome is not None:
+                    _notify_alignment_outcome(
+                        tenant_id, payload, result, outcome
+                    )
             context._registry.succeed(job_id, result)
             _link_application_job(
                 tenant_id, application_id, job_id, 'succeeded'

@@ -102,13 +102,29 @@ def persist_alignment(
     job_id: str,
     payload: dict[str, Any],
     result: dict[str, Any],
-) -> AlignmentOutcome:
+) -> AlignmentOutcome | None:
     """Write the alignment product and return what the notify phase needs.
 
-    Raises on persistence failure so the caller keeps the registry job
-    non-terminal for startup recovery.
+    Returns ``None`` when the library job has since been pinned to a newer
+    workbench run (the user stopped waiting and reran): the stale run's
+    product must not overwrite the newer one, so nothing is written or
+    counted. Raises on persistence failure so the caller keeps the registry
+    job non-terminal for startup recovery.
     """
     library_job_id = payload["library_job_id"]
+    # B12-RA：停等后重跑会同时留下旧运行；旧运行完成时不能按 library_job_id
+    # 盲写，否则会把岗位覆盖成上一轮结果并推给打开着的工作台。
+    library_job = context._jobs.get_job(tenant_id, library_job_id)
+    pinned_job_id = (library_job or {}).get("workbench_job_id") or ""
+    if pinned_job_id and pinned_job_id != job_id:
+        logger.warning(
+            "Discarding stale alignment for library job %s: run %s is no "
+            "longer pinned (current workbench job %s)",
+            library_job_id,
+            job_id,
+            pinned_job_id,
+        )
+        return None
     tailored = result.get("tailored_resume") or {}
     draft = _draft_from_result(result)
     eval_score = result.get("eval_score")
