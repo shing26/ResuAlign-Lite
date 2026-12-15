@@ -371,3 +371,56 @@ node tests/frontend/imports-check.mjs
 | --- | --- | --- |
 | v1 草案 | 2026-12-16 | 只读勘察 worker 初稿（基线 `822aba71a4246001052e5892a2d4b9f2a121f53c`）：复现路径、同根因/相邻实测、测试基线（1525 passed / 7 skipped）、Allowed paths、AC、验证命令、Q1–Q5 待 owner 裁决。未冻结、未实现、未提交。 |
 | v1.0 冻结 | 2026-12-16 | owner 裁决 Q1–Q5 全取推荐（A/A/A/A/A，item 218 事件 e3484）；状态行改已冻结；实现方开工，先单独提交冻结契约再实现 | owner 书面答复 item 218 |
+
+---
+
+## 12. 实施记录（2026-12-16，issue #226）
+
+- 开工基线：`origin/main` = `822aba71a4246001052e5892a2d4b9f2a121f53c`（`git fetch origin` 后未前进）。
+- owner 裁决：item 218 事件 e3484，Q1=A、Q2=A、Q3=A、Q4=A、Q5=A（全取推荐）。
+- 提交：
+  - `ccf04ca` `docs(b19-ra): 冻结 issue #226 修复契约 v1.0（Q1–Q5 owner 裁决全取推荐）`
+  - `673e249` `fix(jobs): 拒绝从未投递的放弃岗位 revive 到已投递/面试中（#226）`
+- 分支：`shing26/b19-ra226-recon`；变更均在 §4 Allowed paths。
+
+### 12.1 实现摘要
+
+- `src/resualign/job_library/__init__.py` `_resolve_job_update_lifecycle`（`:524-538`）：在 `current` 读取之后、任何持久化之前，若 `revive=True`、当前 canonical 状态 `withdrawn`、目标 canonical 状态 ∈ `{applied, interview}`，且 `store.get_job_application(tenant_id, job_id) is None` → 抛 `StatusTransitionError("从未投递的岗位不能重新打开为已投递/面试中；请使用记录投递或先重新打开为草稿")`。`update_job` 不进入 `_persist_job_update`（不改 `library_jobs`/不写 legacy `application_snapshots`），router `jobs.py:836-839` 现有 `UserStoreError → 422` 自动生效。
+- Q3=A：投递事实仅以更新前 `job_applications` 行存在为准；Q2=A：守卫位于 store 生命周期层，不依赖路由；未改 `upsert_job_application` 签名、`applied_at` 口径。
+- `tests/api/test_job_applications_api.py`：新增 `test_revive_never_delivered_withdrawn_to_applied_is_rejected`、`test_revive_never_delivered_withdrawn_to_interview_is_rejected`（含已存定稿时无 legacy snapshot 断言）、`test_revive_delivered_withdrawn_keeps_existing_application[applied/interview]`。
+- `tests/storage/test_job_applications.py`：新增 `test_revive_never_delivered_withdrawn_is_rejected_at_store[applied/interview]`、`test_revive_delivered_withdrawn_is_allowed_at_store[applied/interview]`。
+- `tests/api/test_pipeline_board.py:382-399`：按 Q4=A 授权精确改写 `test_patch_status_revive_from_withdrawn` 准备步骤（先 `POST /application` 记录投递，再 withdrawn → revive interview），`200` 与 `rejected_at == "2026-08-12"` 断言原样保留；同文件其它 revive 断言未改。
+- Q5=A：未做任何历史数据清理/迁移/改 schema；存量捏造行无法自动识别（`job_applications` 无 origin 字段），保留并按修复说明如实披露。
+
+### 12.2 AC 对照
+
+| AC | 结果与证据 |
+| --- | --- |
+| AC1 行为级红 | 守卫实现前（仅加入新测试）运行：`test_revive_never_delivered_withdrawn_to_applied_is_rejected`、`..._to_interview_is_rejected`、store 守卫 2 参数用例 → **4 failed, 1 passed**（`test_patch_status_revive_from_withdrawn` 因已改为先记录投递而通过）；API 侧失败为返回 200/创建 application，store 侧为 `DID NOT RAISE StatusTransitionError`。 |
+| AC2 拒绝语义 | API 两用例断言 422、`detail` 含「从未投递」「不能重新打开」、岗位保持 `withdrawn`、`applied_at` 为空、`rejected_at` 保留；错误体 JSON（router 现有 422 契约）。 |
+| AC3 无副作用 | API 断言 `GET /application` 404、funnel applications 0；interview 用例先保存定稿再 revive，断言 `list_application_snapshots("local", job_id) == []`；store 用例断言无 job_applications/无 snapshot。 |
+| AC4 合法路径不回归 | 新增 delivered withdrawn→applied/interview 用例（200、application 唯一、funnel 1）；#224 `rejected→applied` 与 rejected 终态 guard、`draft→applied/interview/offer`、`POST /application` 既有用例全部通过。 |
+| AC5 事实判定 | 守卫读 `store.get_job_application(...) is None`，位于 `_resolve_job_update_lifecycle` 写库前；仅 `applied_at` 非空不放开创建。 |
+| AC6 既有测试精确更新 | `tests/api/test_pipeline_board.py:382-399` 仅新增记录投递准备步骤，原 200/`rejected_at` 断言保留；其余测试未删弱。 |
+| AC7 Store 级覆盖 | `tests/storage/test_job_applications.py` 2 个 None 守卫参数用例 + 2 个已投递允许参数用例通过。 |
+| AC8 门禁 | 见 12.3；`git diff origin/main...HEAD -- contracts tests/fixtures/gate` 为空（OpenAPI 快照与 gate fixture 无 diff）。 |
+| AC9 范围与数据 | `git diff --name-only origin/main...HEAD` 仅 `plans/b19-ra-issue226.md`、`src/resualign/job_library/__init__.py`、`tests/api/test_job_applications_api.py`、`tests/api/test_pipeline_board.py`、`tests/storage/test_job_applications.py`；无 schema/迁移/数据清理。 |
+
+### 12.3 验证命令与实测结果（实现 commit `673e249` + 本文档记录前工作树）
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m pytest tests/ -q` | **1533 passed, 7 skipped in 571.73s**（exit 0） |
+| `PYTHONPATH=src python -m pytest tests/api/test_job_applications_api.py tests/api/test_pipeline_board.py tests/storage/test_job_applications.py tests/storage/test_status_lifecycle.py tests/contracts/test_contract.py -q` | **77 passed in 65.17s**（exit 0） |
+| `PYTHONPATH=src python -m pytest -n auto --cov=resualign --cov-report=term-missing --cov-fail-under=85 tests/` | **1533 passed, 7 skipped in 197.54s；Total coverage 89.38%**（exit 0） |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | **All checks passed!**（exit 0） |
+| `PYTHONPATH=src PYTHONIOENCODING=utf-8 python -m resualign.tools.modgraph --check` | **分层棘轮通过（违规 0 项，循环 0 项，api_module._ 站点 0 处）**（exit 0） |
+| `npm install --prefix tests/frontend --no-audit --no-fund` + `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **747 passed, 0 failed** |
+| `node tests/frontend/imports-check.mjs` | **import graph OK** |
+
+### 12.4 相邻缺陷另开票清单（Q4=A，不在本 PR 修复）
+
+1. 非 revive 的 `withdrawn → applied` PATCH（`revive=false`）命中 append-only 分支（`__init__.py:538-549`）返回 200、岗位仍 withdrawn，但 router 仍走 `upsert_job_application` 创建 application。
+2. 已投递岗位 `withdrawn`/`offer` 后 revive 到 `applied`，application 状态不跟随（只对齐 #224 的 `rejected`）。
+3. revive/记录投递到 `applied` 时，已有定稿会写 legacy `application_snapshots`（Q4 决定不在本 PR 处理）。
+4. `/api/kanban/bulk-status` 对 `withdrawn` 无终态 guard，批量 `withdrawn → interview` 可能经 `_sync_application_for_status` 创建 application。
