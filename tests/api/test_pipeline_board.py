@@ -383,6 +383,13 @@ def test_patch_status_revive_from_withdrawn():
     """Module 3: withdrawn → interview via revive, preserving rejected_at."""
     job = _create_job()
     job_id = job["job_id"]
+    # Issue #226 (Q4=A): only a delivered job may revive out of withdrawn.
+    recorded = client.post(
+        f"/api/jobs/{job_id}/application",
+        json={"channel": "官网"},
+        headers=_auth_headers(),
+    )
+    assert recorded.status_code == 200, recorded.text
     client.patch(
         f"/api/jobs/{job_id}",
         json={"status": "withdrawn", "rejected_at": "2026-08-12"},

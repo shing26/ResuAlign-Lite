@@ -521,6 +521,20 @@ def _resolve_job_update_lifecycle(
     current = store.get_job(tenant_id, job_id)
     if current is None:
         return False, None, False
+    current_status = canonical_status(current.get("status"))
+    target_status = canonical_status(status)
+    if (
+        revive
+        and current_status == "withdrawn"
+        and target_status in ("applied", "interview")
+        and store.get_job_application(tenant_id, job_id) is None
+    ):
+        # Issue #226 (Q1=A/Q2=A/Q3=A): a withdrawn job without a delivery
+        # fact must not revive into a delivered stage and fabricate one.
+        raise StatusTransitionError(
+            "从未投递的岗位不能重新打开为已投递/面试中；"
+            "请使用记录投递或先重新打开为草稿"
+        )
     if (
         not revive
         and canonical_status(status) == "applied"
