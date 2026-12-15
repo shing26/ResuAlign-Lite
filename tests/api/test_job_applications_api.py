@@ -462,3 +462,85 @@ def test_patch_interview_sync_failure_returns_error(monkeypatch):
     )
     assert response.status_code == 422
     assert "投递事实源写入失败" in response.json()["detail"]
+
+
+def test_revive_never_delivered_withdrawn_to_applied_is_rejected():
+    """Issue #226 (Q1=A): revive must not fabricate an application."""
+    job = _job()
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert _application(job["job_id"]).status_code == 404
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 422, revived.text
+    detail = revived.json()["detail"]
+    assert "从未投递" in detail
+    assert "不能重新打开" in detail
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+def test_revive_never_delivered_withdrawn_to_interview_is_rejected():
+    """Issue #226 (Q1=A): the same guard covers revive → interview."""
+    job = _job()
+    _save_draft(job["job_id"])
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert _application(job["job_id"]).status_code == 404
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "interview", "revive": True},
+    )
+    assert revived.status_code == 422, revived.text
+    detail = revived.json()["detail"]
+    assert "从未投递" in detail
+    assert "不能重新打开" in detail
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+    # A saved final draft must not create a legacy applied snapshot either.
+    assert api_module._jobs.list_application_snapshots(
+        "local", job["job_id"]
+    ) == []
+
+
+@pytest.mark.parametrize("target", ["applied", "interview"])
+def test_revive_delivered_withdrawn_keeps_existing_application(target):
+    """Issue #226 (Q4=A): a real delivery is still allowed to revive."""
+    job = _job()
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    assert recorded.status_code == 200, recorded.text
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "withdrawn"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": target, "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    assert canonical_status(revived.json()["status"]) == target
+    assert _application(job["job_id"]).status_code == 200
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1

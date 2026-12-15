@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from resualign.job_library import JobLibraryStore
+from resualign.job_library import JobLibraryStore, StatusTransitionError
 from resualign.store_base import UserStoreError
 
 TENANT = "t1"
@@ -91,6 +91,54 @@ def test_timeline_orders_events(tmp_path):
     assert timestamps == sorted(timestamps)
 
     assert store.job_timeline(TENANT, "missing") is None
+
+
+@pytest.mark.parametrize("target", ["applied", "interview"])
+def test_revive_never_delivered_withdrawn_is_rejected_at_store(tmp_path, target):
+    """Issue #226 (Q2=A): the guard lives in the store, before any write."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    withdrawn = store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    assert withdrawn["status"] == "withdrawn"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+
+    with pytest.raises(StatusTransitionError):
+        store.update_job(TENANT, job["job_id"], status=target, revive=True)
+
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "withdrawn"
+    assert current["applied_at"] is None
+    assert current["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+@pytest.mark.parametrize("target", ["applied", "interview"])
+def test_revive_delivered_withdrawn_is_allowed_at_store(tmp_path, target):
+    """Issue #226: an existing application is a genuine delivery fact."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.upsert_job_application(TENANT, job["job_id"], channel="官网")
+    store.update_job_application_outcome(TENANT, job["job_id"], "withdrawn")
+    store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    assert (
+        store.get_job_application(TENANT, job["job_id"])["status"]
+        == "withdrawn"
+    )
+
+    revived = store.update_job(
+        TENANT, job["job_id"], status=target, revive=True
+    )
+    assert revived["status"] == target
+    assert revived["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is not None
+    assert len(store.list_job_applications(TENANT)) == 1
 
 
 def test_funnel_counts(tmp_path):
