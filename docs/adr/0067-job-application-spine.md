@@ -33,8 +33,10 @@
    `interview → 面试中`、`offer → 已拿Offer`、`rejected/withdrawn → 放弃`。
 3. **投递时自动绑定当前定稿**：`version_id + sha256 + final_draft_version` 一并落库；
    没有定稿则拒绝（422）——投递必须对应一版可导出的定稿。
-4. **旧 `applications` / `application_snapshots` 冻结**：不再写新数据，读路径保留到
-   前端切换完成；迁移 49 只从 `library_jobs.applied_at` 回填 `job_applications`。
+4. **旧 `applications` / `application_snapshots` 作为投递事实源层冻结**：不再把它们
+   作为投递事实源写入新投递事实；`application_snapshots` 继续作为只读历史/展示投影
+   由既有 PATCH/bulk 路径写入，供桌面抽屉与 `GET /snapshots` 读取，直至前端切换
+   完成；迁移 49 只从 `library_jobs.applied_at` 回填 `job_applications`。
 5. **时间线由服务端拼装**（岗位 → 对齐 → 定稿版本 → 投递 → 结果），前端只渲染，
    避免各页面自己拼字段。
 
@@ -67,3 +69,18 @@
 - 状态机：`applied`/`interview` → `rejected` 合法；`draft` → `rejected` 非法
   （没有投递事实）；`rejected` 为终态，仅显式 revive 可离开。
 - 旧数据中的「放弃」继续归 `withdrawn`，不做批量改写。
+
+## 修订 2026-12-16（B20-C C1，owner 裁决 item 219）
+
+决策 4 的「不再写新数据」限定为投递事实源层口径（owner 裁决采用 C1：维持现状，
+仅修订文档口径，零代码/零测试/零 UX 回归；裁决事件 e3617，item 219）：
+
+- 旧 `applications` / `application_snapshots` 作为投递事实源层冻结：不再把它们作为
+  投递事实源写入新投递事实；
+- `application_snapshots` 继续作为只读历史/展示投影，由既有 PATCH/bulk 路径写入，
+  供桌面抽屉与 `GET /snapshots` 读取，直至前端切换完成；
+- 迁移 49 只从 `library_jobs.applied_at` 回填 `job_applications`。
+
+本次不改变 `application_snapshots` 任何写入/读取路径，不改变主入口
+`POST /api/jobs/{id}/application` 不写快照的现状，不迁移历史数据、不改表结构、
+不改既有断言；ADR 状态保持「已采纳」。
