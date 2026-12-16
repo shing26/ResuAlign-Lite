@@ -508,17 +508,22 @@ def _validate_job_update(fields: dict[str, Any]) -> None:
 
 _CLOSED_TERMINAL_DELIVERY_STATUSES = frozenset({"withdrawn", "rejected"})
 _DELIVERED_STAGE_STATUSES = frozenset({"applied", "interview"})
+# B20-D (Q1=A): bulk must also guard the offer stage; PATCH keeps the
+# original target set so its behavior and messages are unchanged.
+_BULK_GUARDED_DELIVERY_STATUSES = frozenset({"applied", "interview", "offer"})
 
 
 def _is_closed_terminal_delivery_transition(
     current_status: str | None,
     target_status: str | None,
+    *,
+    targets: frozenset[str] = _DELIVERED_STAGE_STATUSES,
 ) -> bool:
     """True when a closed terminal status targets a delivered stage."""
     return (
         canonical_status(current_status or "")
         in _CLOSED_TERMINAL_DELIVERY_STATUSES
-        and canonical_status(target_status or "") in _DELIVERED_STAGE_STATUSES
+        and canonical_status(target_status or "") in targets
     )
 
 
@@ -527,15 +532,17 @@ def _closed_terminal_without_delivery_fact(
     target_status: str | None,
     *,
     has_application: bool,
+    targets: frozenset[str] = _DELIVERED_STAGE_STATUSES,
 ) -> bool:
     """Issue B20-A (item 1): a closed terminal job without an application row
     must not enter or be marked as a delivered stage.
 
     Pure predicate shared by the PATCH lifecycle guard and the B20-D bulk
-    follow-up (which keeps its own caller behavior unchanged in this ticket).
+    follow-up. Callers choose the guarded target set via ``targets``; PATCH
+    keeps the default set unchanged while bulk includes ``offer``.
     """
     return not has_application and _is_closed_terminal_delivery_transition(
-        current_status, target_status
+        current_status, target_status, targets=targets
     )
 
 
@@ -3192,6 +3199,43 @@ class JobLibraryStore(_SqliteStore):
                             }
                         )
                         continue
+                    if _is_closed_terminal_delivery_transition(
+                        canonical_status(row["status"]),
+                        status,
+                        targets=_BULK_GUARDED_DELIVERY_STATUSES,
+                    ):
+                        # B20-D (Q1=A/Q2=A/Q3=A): a closed terminal job without
+                        # a delivery fact must not be moved into applied /
+                        # interview / offer by a board bulk action. Report a
+                        # per-row conflict before any write or append-only side
+                        # effect (including snapshots).
+                        has_application = (
+                            conn.execute(
+                                "SELECT 1 FROM job_applications "
+                                "WHERE tenant_id = ? AND job_id = ? LIMIT 1",
+                                (tenant_id, job_id),
+                            ).fetchone()
+                            is not None
+                        )
+                        if _closed_terminal_without_delivery_fact(
+                            canonical_status(row["status"]),
+                            status,
+                            has_application=has_application,
+                            targets=_BULK_GUARDED_DELIVERY_STATUSES,
+                        ):
+                            results.append(
+                                {
+                                    "job_id": job_id,
+                                    "updated": False,
+                                    "status": "conflict",
+                                    "job": self._row_to_library_job(row),
+                                    "error": (
+                                        "从未投递的岗位不能批量标记为已投递/面试中/"
+                                        "已拿Offer；请使用记录投递或先重新打开为草稿"
+                                    ),
+                                }
+                            )
+                            continue
                     if (
                         canonical_status(status) == "applied"
                         and canonical_status(row["status"]) != "draft"

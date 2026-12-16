@@ -272,3 +272,69 @@ def test_applied_at_clear_on_never_delivered_withdrawn_is_allowed_at_store(
     assert cleared["rejected_at"] == "2026-12-01"
     assert store.get_job_application(TENANT, job["job_id"]) is None
     assert store.list_job_applications(TENANT) == []
+
+
+# --- B20-D (item 4): store-level bulk guard for never-delivered closed terminals ---
+
+
+@pytest.mark.parametrize("target", ["applied", "interview", "offer"])
+def test_bulk_update_status_rejects_closed_terminal_without_fact_at_store(
+    tmp_path, target
+):
+    """B20-D Q1=A/Q2=A/Q3=A/Q4=A: bulk rejects before any write or snapshot."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    withdrawn = store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    assert withdrawn["status"] == "withdrawn"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+
+    results = store.bulk_update_status(TENANT, [job["job_id"]], target)
+    assert len(results) == 1
+    item = results[0]
+    assert item["job_id"] == job["job_id"]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert item["job"]["status"] == "withdrawn"
+    assert "从未投递" in item["error"]
+    assert "记录投递" in item["error"]
+
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "withdrawn"
+    assert current["applied_at"] is None
+    assert current["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+def test_bulk_update_status_dirty_rejected_without_fact_is_conflict_at_store(
+    tmp_path,
+):
+    """B20-D Q3=A: existing rejected guard keeps blocking dirty rows."""
+    import sqlite3
+
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute(
+            "UPDATE library_jobs SET status = 'rejected' "
+            "WHERE job_id = ? AND tenant_id = ?",
+            (job["job_id"], TENANT),
+        )
+        conn.commit()
+
+    for target in ("applied", "interview", "offer"):
+        results = store.bulk_update_status(TENANT, [job["job_id"]], target)
+        assert results[0]["updated"] is False
+        assert results[0]["status"] == "conflict"
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "rejected"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
