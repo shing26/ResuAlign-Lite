@@ -125,3 +125,40 @@ def test_funnel_rejected_and_withdrawn_keep_distinct_rows_and_jobs():
     review = client.get("/api/review").json()["stage_distribution"]
     assert review["rejected"] == 1
     assert review["withdrawn"] == 1
+
+
+def test_funnel_after_revive_offer_to_applied_reflects_applied_status():
+    """B20-B Q1/Q2/Q3/Q5: funnel reads the aligned application fact source."""
+    job = client.post(
+        "/api/jobs", json={"title": "后端工程师", "jd_text": "Java 后端"}
+    ).json()
+    client.post(
+        "/api/jobs/" + job["job_id"] + "/final-draft",
+        json={"draft": "定稿正文", "accepted_diff_ids": ["d1"]},
+    )
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"channel": "官网", "applied_at": "2026-11-01"},
+    )
+    assert recorded.status_code == 200, recorded.text
+    offered = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "offer", "offer_at": "2026-11-15"},
+    )
+    assert offered.status_code == 200, offered.text
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+
+    body = client.get("/api/analytics/application-funnel").json()
+    assert body["counts"]["applications"] == 1
+    row = next(
+        item for item in body["applications"] if item["job_id"] == job["job_id"]
+    )
+    assert row["status"] == "applied"
+    assert row["applied_at"] == "2026-11-01"
+    assert row["channel"] == "官网"
+    assert body["rates"]["interview_rate"] == 0.0
+    assert body["rates"]["offer_rate"] == 0.0

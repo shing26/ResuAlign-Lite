@@ -338,3 +338,109 @@ def test_bulk_update_status_dirty_rejected_without_fact_is_conflict_at_store(
     assert current["status"] == "rejected"
     assert store.get_job_application(TENANT, job["job_id"]) is None
     assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+# --- B20-B (item 2): store-level alignment of terminal applications ---
+
+
+@pytest.mark.parametrize("terminal", ["withdrawn", "offer", "rejected"])
+def test_upsert_job_application_aligns_terminal_status_after_revive_at_store(
+    tmp_path, terminal
+):
+    """B20-B Q1=A/Q2=A/Q3=A/Q5=A: upsert aligns the terminal fact source."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    store.upsert_job_application(
+        TENANT, job["job_id"], channel="官网", applied_at="2026-11-01"
+    )
+    store.update_job_application_outcome(
+        TENANT, job["job_id"], terminal, outcome_at="2026-11-20"
+    )
+    store.update_job(TENANT, job["job_id"], status="applied", revive=True)
+
+    row = store.upsert_job_application(TENANT, job["job_id"])
+    assert row["status"] == "applied"
+    assert row["applied_at"] == "2026-11-01"
+    assert row["outcome_at"] == "2026-11-20"
+    assert row["channel"] == "官网"
+    assert len(store.list_job_applications(TENANT)) == 1
+
+
+@pytest.mark.parametrize("terminal", ["withdrawn", "offer", "rejected"])
+def test_sync_job_application_status_applied_aligns_after_revive_at_store(
+    tmp_path, terminal
+):
+    """B20-B Q1=A: the sync path shares the same alignment predicate."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    store.upsert_job_application(
+        TENANT, job["job_id"], channel="官网", applied_at="2026-11-01"
+    )
+    store.update_job_application_outcome(
+        TENANT, job["job_id"], terminal, outcome_at="2026-11-20"
+    )
+    store.update_job(TENANT, job["job_id"], status="applied", revive=True)
+
+    row = store.sync_job_application_status(TENANT, job["job_id"], "applied")
+    assert row is not None
+    assert row["status"] == "applied"
+    assert row["applied_at"] == "2026-11-01"
+    assert row["outcome_at"] == "2026-11-20"
+    assert row["channel"] == "官网"
+    assert len(store.list_job_applications(TENANT)) == 1
+
+
+def test_upsert_job_application_preserves_applied_at_without_explicit_date(tmp_path):
+    """B20-B Q3=A: a refresh with no explicit date keeps the original date."""
+    store = _store(tmp_path)
+    job = _job(store)
+    first = store.upsert_job_application(
+        TENANT, job["job_id"], channel="官网", applied_at="2026-10-28"
+    )
+    again = store.upsert_job_application(TENANT, job["job_id"], channel="平台")
+    assert again["application_id"] == first["application_id"]
+    assert again["channel"] == "平台"
+    assert again["applied_at"] == "2026-10-28"
+    assert len(store.list_job_applications(TENANT)) == 1
+
+
+def test_upsert_job_application_preserves_channel_when_not_provided(tmp_path):
+    """B20-B Q5=A: a refresh without a channel keeps the recorded channel."""
+    store = _store(tmp_path)
+    job = _job(store)
+    first = store.upsert_job_application(
+        TENANT, job["job_id"], channel="官网", applied_at="2026-10-28"
+    )
+    again = store.upsert_job_application(TENANT, job["job_id"])
+    assert again["application_id"] == first["application_id"]
+    assert again["channel"] == "官网"
+    assert again["applied_at"] == "2026-10-28"
+
+
+@pytest.mark.parametrize("terminal", ["withdrawn", "offer"])
+def test_upsert_job_application_does_not_align_when_job_stays_terminal(
+    tmp_path, terminal
+):
+    """B20-B Q2=A: non-revive append-only leaves the terminal status alone."""
+    from resualign.job_library import canonical_status
+
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    store.upsert_job_application(
+        TENANT, job["job_id"], channel="官网", applied_at="2026-11-01"
+    )
+    store.update_job_application_outcome(
+        TENANT, job["job_id"], terminal, outcome_at="2026-11-20"
+    )
+    store.update_job(TENANT, job["job_id"], status="applied", revive=False)
+    current = store.get_job(TENANT, job["job_id"])
+    assert canonical_status(current["status"]) == terminal
+
+    again = store.upsert_job_application(TENANT, job["job_id"])
+    assert again["status"] == terminal
+    assert again["applied_at"] == "2026-11-01"
+    assert again["channel"] == "官网"
+    assert len(store.list_job_applications(TENANT)) == 1
