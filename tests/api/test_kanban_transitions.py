@@ -387,6 +387,14 @@ def test_bulk_idempotency_replay_does_not_rewrite_the_application():
     assert _funnel_applications() == 1
 
 
+def _snapshots(job_id: str) -> list:
+    r = client.get(
+        f"/api/jobs/{job_id}/snapshots", headers=_auth_headers()
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_funnel_matches_board_applied_and_beyond():
     """AC4: funnel 投递数与看板「已投递及以后」岗位数同口径。"""
     applied = _create_job(title="A Applied")
@@ -416,3 +424,182 @@ def test_funnel_matches_board_applied_and_beyond():
     ]
     assert len(board_applied_and_beyond) == 3
     assert _funnel_applications() == len(board_applied_and_beyond)
+
+
+# --- B20-D (item 4): bulk closed-terminal / delivery-fact guard ---
+
+
+def _withdrawn_never_delivered() -> dict:
+    job = _create_job(title="Never Delivered Withdrawn")
+    body = _bulk(
+        [job["job_id"]], "withdrawn", expected_status="draft"
+    )
+    assert body["updated"] == 1
+    assert canonical_status(_stored_status(job["job_id"])) == "withdrawn"
+    return job
+
+
+def test_bulk_never_delivered_withdrawn_to_interview_is_conflict():
+    job = _withdrawn_never_delivered()
+    body = _bulk(
+        [job["job_id"]], "interview", expected_status="withdrawn"
+    )
+    assert body["updated"] == 0
+    assert body["total"] == 1
+    item = body["results"][0]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert canonical_status(item["job"]["status"]) == "withdrawn"
+    assert "从未投递" in item["error"]
+    assert "记录投递" in item["error"]
+    job_now = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"]
+    assert _application(job["job_id"]) is None
+    assert _funnel_applications() == 0
+    assert _snapshots(job["job_id"]) == []
+
+
+def test_bulk_never_delivered_withdrawn_to_offer_is_conflict():
+    job = _withdrawn_never_delivered()
+    body = _bulk([job["job_id"]], "offer", expected_status="withdrawn")
+    assert body["updated"] == 0
+    item = body["results"][0]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert canonical_status(item["job"]["status"]) == "withdrawn"
+    job_now = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["offer_at"]
+    assert _application(job["job_id"]) is None
+    assert _funnel_applications() == 0
+    assert _snapshots(job["job_id"]) == []
+
+
+def test_bulk_never_delivered_withdrawn_to_applied_is_conflict_and_leaves_no_snapshot():
+    job = _create_job(title="Never Delivered Withdrawn Applied")
+    _save_draft(job["job_id"])
+    assert _snapshots(job["job_id"]) == []
+    first = _bulk(
+        [job["job_id"]], "withdrawn", expected_status="draft"
+    )
+    assert first["updated"] == 1
+
+    body = _bulk([job["job_id"]], "applied", expected_status="withdrawn")
+    assert body["updated"] == 0
+    item = body["results"][0]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert canonical_status(item["job"]["status"]) == "withdrawn"
+    job_now = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"]
+    assert _application(job["job_id"]) is None
+    assert _snapshots(job["job_id"]) == []
+    assert _funnel_applications() == 0
+
+
+@pytest.mark.parametrize(
+    ("withdrawn_alias", "target_alias"),
+    [
+        ("放弃", "面试中"),
+        ("放弃", "已投递"),
+        ("放弃", "已拿Offer"),
+    ],
+)
+def test_bulk_never_delivered_withdrawn_alias_is_conflict(
+    withdrawn_alias, target_alias
+):
+    job = _create_job(title=f"Alias {withdrawn_alias} {target_alias}")
+    first = _bulk(
+        [job["job_id"]], withdrawn_alias, expected_status="draft"
+    )
+    assert first["updated"] == 1
+    assert canonical_status(_stored_status(job["job_id"])) == "withdrawn"
+
+    body = _bulk(
+        [job["job_id"]], target_alias, expected_status=withdrawn_alias
+    )
+    assert body["updated"] == 0
+    item = body["results"][0]
+    assert item["updated"] is False
+    assert item["status"] == "conflict"
+    assert canonical_status(item["job"]["status"]) == "withdrawn"
+    assert _application(job["job_id"]) is None
+    assert _snapshots(job["job_id"]) == []
+    assert _funnel_applications() == 0
+
+
+def test_bulk_mixed_batch_isolates_never_delivered_conflict():
+    never = _withdrawn_never_delivered()
+    draft = _create_job(title="Mixed Batch Draft")
+    body = _bulk(
+        [never["job_id"], draft["job_id"], "missing-id"],
+        "interview",
+    )
+    assert body["total"] == 3
+    assert body["updated"] == 1
+    by_id = {item["job_id"]: item for item in body["results"]}
+
+    blocked = by_id[never["job_id"]]
+    assert blocked["updated"] is False
+    assert blocked["status"] == "conflict"
+    assert canonical_status(blocked["job"]["status"]) == "withdrawn"
+    assert "从未投递" in blocked["error"]
+
+    allowed = by_id[draft["job_id"]]
+    assert allowed["updated"] is True
+    assert allowed["status"] == "updated"
+    assert canonical_status(allowed["job"]["status"]) == "interview"
+    assert by_id["missing-id"]["status"] == "not_found"
+
+    assert canonical_status(_stored_status(never["job_id"])) == "withdrawn"
+    assert _application(never["job_id"]) is None
+    assert canonical_status(_stored_status(draft["job_id"])) == "interview"
+    assert _application(draft["job_id"])["status"] == "interview"
+    assert _funnel_applications() == 1
+
+
+def test_bulk_delivered_withdrawn_controls_stay_unchanged():
+    """B20-D Q3=A: delivered closed-terminal bulk behavior is preserved."""
+    applied_after_withdrawn = _create_job(title="Delivered Re-applied")
+    _save_draft(applied_after_withdrawn["job_id"])
+    _bulk(
+        [applied_after_withdrawn["job_id"]],
+        "applied",
+        expected_status="draft",
+    )
+    _bulk(
+        [applied_after_withdrawn["job_id"]],
+        "withdrawn",
+        expected_status="applied",
+    )
+    body = _bulk(
+        [applied_after_withdrawn["job_id"]],
+        "applied",
+        expected_status="withdrawn",
+    )
+    assert body["updated"] == 1
+    assert canonical_status(
+        _stored_status(applied_after_withdrawn["job_id"])
+    ) == "withdrawn"
+    assert _application(applied_after_withdrawn["job_id"])["status"] == "withdrawn"
+    assert len(_snapshots(applied_after_withdrawn["job_id"])) == 2
+
+    revived = _create_job(title="Delivered Withdrawn Interview")
+    _bulk([revived["job_id"]], "applied", expected_status="draft")
+    _bulk([revived["job_id"]], "withdrawn", expected_status="applied")
+    moved = _bulk(
+        [revived["job_id"]], "interview", expected_status="withdrawn"
+    )
+    assert moved["updated"] == 1
+    assert canonical_status(_stored_status(revived["job_id"])) == "interview"
+    assert _application(revived["job_id"])["status"] == "interview"
