@@ -512,6 +512,65 @@ git diff --name-only origin/main -- contracts tests/fixtures/gate src/resualign/
 
 ---
 
-## 12. 实施记录（待 owner 裁决并冻结 v2 后由实现方追加）
+## 12. 实施记录（2026-12-16，B20-D 项4）
 
-（空白；按 §9 实施后回填实现摘要、AC 对照、§6 实测命令与读数、约束与残余、待办。）
+- 开工基线：`origin/main` = `1d1b082513d8004d1878db50d956c89c4de2e54a`（含 B20-A `5677063` 共享谓词）；开工 `git status --short` 仅 `?? plans/b20-ra-adj4-contract.md`。
+- owner 裁决：item 219 事件 e3590，Q1=A、Q2=A、Q3=A、Q4=A、Q5=A（全取推荐）；契约冻结版已由协调方写入，本实现未改 §1–§10 冻结文本。
+- 提交：
+  - `67b3eab` `docs(b20-d): 冻结项4修复契约 v1.0（Q1–Q5 owner 裁决全取推荐）`（仅 `plans/b20-ra-adj4-contract.md`，实现前单独提交）
+  - `89b09bfc95796614a27f5951fcb8f1016289faa9` `fix(kanban): 拒绝从未投递闭终态批量伪造投递事实（B20-D 项4）`（生产 + 测试）
+  - 本文档记录 commit：`docs(b20-d): 记录项4实施与验证证据`（仅 `plans/b20-ra-adj4-contract.md`）
+- 分支：`shing26/b20-d-adj4`（从契约冻结 commit 切出）；变更均在 §4 Allowed paths。
+
+### 12.1 实现摘要
+
+- `src/resualign/job_library/__init__.py:509-545`：
+  - 保留 `_CLOSED_TERMINAL_DELIVERY_STATUSES = {"withdrawn","rejected"}`、`_DELIVERED_STAGE_STATUSES = {"applied","interview"}`（PATCH 默认不变）；新增 `_BULK_GUARDED_DELIVERY_STATUSES = {"applied","interview","offer"}`（`:513`，Q1=A）。
+  - `_is_closed_terminal_delivery_transition`（`:516-526`）与 `_closed_terminal_without_delivery_fact`（`:530-545`）增加可选 keyword-only `targets`（默认 `_DELIVERED_STAGE_STATUSES`），保持纯函数、无 IO；PATCH 调用点（`:568`、`:583`）未传 `targets`，行为/文案/异常路径零改动。
+- `src/resualign/job_library/__init__.py::bulk_update_status`（`:3117` 起）：在既有读行/expected_status/离开 rejected/进入 rejected 守卫之后、append-only（`if canonical_status(status) == "applied" ...`，`now :3239`）与普通 UPDATE 分支之前新增逐行前置守卫（`:3202-3238`）：
+  - 先判 `_is_closed_terminal_delivery_transition(canonical(row["status"]), status, targets=_BULK_GUARDED_DELIVERY_STATUSES)`；命中时在同一 `conn`/事务内查 `SELECT 1 FROM job_applications WHERE tenant_id=? AND job_id=? LIMIT 1` 得到 `has_application`，再经 `_closed_terminal_without_delivery_fact(..., has_application=..., targets=...)` 判定。
+  - 判定为真：追加 `{job_id, updated: False, status: "conflict", job: self._row_to_library_job(row), error: "从未投递的岗位不能批量标记为已投递/面试中/已拿Offer；请使用记录投递或先重新打开为草稿"}` 并 `continue`；`error` 复用既有 schema 字段（无新字段/枚举）。不 UPDATE `library_jobs`、不调 `_insert_application_snapshot`、不调 `_sync_application_for_status`。
+  - 其余行照常走既有 append-only/普通分支；router `kanban.py:66` 的顶层 `updated` 仅累加 `updated:true` 行，`total` 仍为去重后 id 数，HTTP 200 与幂等键缓存/重放路径不变。
+  - `delivered` 对照（S5–S8）与 append-only 重记（S14）、合法前向/跳级（S13）、既有 rejected 守卫（S11）均未改；未改 router/schema/OpenAPI/`status_lifecycle.py`/前端/docs。
+- 测试（未修改/弱化任何既有断言；新增 12 个用例实例）：
+  - `tests/api/test_kanban_transitions.py:441-600`：新增 `_snapshots` helper；`test_bulk_never_delivered_withdrawn_to_interview_is_conflict`（`:442`）、`..._to_offer_is_conflict`（`:466`）、`..._to_applied_is_conflict_and_leaves_no_snapshot`（`:484`）、中文别名参数化 `("放弃","面试中")/("放弃","已投递")/("放弃","已拿Offer")`（`:518`）、混合批隔离 `test_bulk_mixed_batch_isolates_never_delivered_conflict`（`:541`）、delivered 对照 `test_bulk_delivered_withdrawn_controls_stay_unchanged`（`:571`）。
+  - `tests/storage/test_job_applications.py:279-340`：新增 `test_bulk_update_status_rejects_closed_terminal_without_fact_at_store` 参数化 `target ∈ {applied,interview,offer}`（`:281`）、`test_bulk_update_status_dirty_rejected_without_fact_is_conflict_at_store`（`:313`，既有 rejected 守卫回归锁定，基线即绿）。
+
+### 12.2 AC 对照
+
+| AC | 结果与证据 |
+| --- | --- |
+| AC1 行为级红 | 实现 commit 之前（`HEAD=67b3eab`，源码等于基线 `1d1b082`）保存 `src/resualign/job_library/__init__.py` 实现 diff 后执行 `git checkout HEAD -- src/resualign/job_library/__init__.py`、保留新测试，运行 `tests/api/test_kanban_transitions.py tests/storage/test_job_applications.py` → **10 failed, 35 passed in 15.19s（exit 1）**。失败面：API 7 个（interview/offer/applied/别名 3 个参数/混合批；基线 200 + `updated:true`/伪造 application/快照）+ store 3 个 target 参数（基线 `updated:true`/写 application 或 snapshot）；失败断言为 `assert True is False` 等 §5 AC1 预期项。`git apply` 恢复实现后两文件 **45 passed**；对照与 dirty rejected 2 个用例基线即绿（不计行为级红）。 |
+| AC2 拒绝语义 | 新增 API/store 用例断言 HTTP 200（`_bulk` 校验 status 200，非整批 422）、顶层 `updated==0`（混合批 `updated==1`、`total==3`）、`results[].updated is False`、`status=="conflict"`、`job` 投影为 `withdrawn`、`error` 含「从未投递」「记录投递」；无新字段/枚举；`missing-id` 仍 `not_found`。 |
+| AC3 谓词复用与 PATCH 零影响 | bulk 判定调用 `_is_closed_terminal_delivery_transition` 与 `_closed_terminal_without_delivery_fact`（`targets=_BULK_GUARDED_DELIVERY_STATUSES`）；谓词纯函数无 IO；同 `conn` 查询事实源。PATCH 默认 `targets` 不变；`tests/api/test_job_applications_api.py`、`tests/storage/test_job_applications.py`（既有 #226/B20-A）、`tests/api/test_pipeline_board.py`、`tests/storage/test_status_lifecycle.py` 原样通过；`routers/jobs.py`、`status_lifecycle.py` 零 diff。 |
+| AC4 投递事实判定 | 仅以 `job_applications` 行存在为事实（`SELECT 1 ... LIMIT 1`）；API/store 用例断言被拒行无 application/snapshot/funnel；dirty rejected 无 application 经既有 `:3165-3194` 守卫仍 conflict 且无副作用（store 用例 `:313` 通过）；`rejected → rejected` 既有测试（`tests/api/test_pipeline_board.py` 等）通过。 |
+| AC5 delivered 与合法路径不回归 | 新增 `test_bulk_delivered_withdrawn_controls_stay_unchanged`：delivered `withdrawn→applied` 仍 200 append-only（岗位保持 withdrawn、application 保持 withdrawn、snapshot 1→2），delivered `withdrawn→interview` 仍 200（岗位/application interview）；既有 DRAG_CHAIN、draft→applied/interview/offer、append-only 重记、`offer` 状态、rejected 守卫、租户 not_found、幂等 replay 等 15+ 既有用例原样通过；全量 1566 passed。 |
+| AC6 范围与契约 | `git diff --name-only origin/main` 仅 4 个 Allowed paths：`plans/b20-ra-adj4-contract.md`、`src/resualign/job_library/__init__.py`、`tests/api/test_kanban_transitions.py`、`tests/storage/test_job_applications.py`；敏感路径（`contracts`、`tests/fixtures/gate`、`gate.py`、`routers/kanban.py`、`routers/jobs.py`、`schemas.py`、`status_lifecycle.py`、`static`）零 diff；无 schema/迁移/列/数据清理。 |
+| AC7 门禁与证据 | 见 12.3 全部 exit 0；全量 `1566 passed, 7 skipped` = 基线 1554 + 新增 12（8 API，含别名参数实例 3 + 4 store = 12）；`test_kanban_transitions.py` `23 tests collected` = 15 + 8；7 文件子集 `143 passed` = 131 + 12；coverage `89.43%` ≥85%。证据绑定实现 commit `89b09bfc95796614a27f5951fcb8f1016289faa9` + `git status --short` 为空（记录前工作树）。 |
+
+### 12.3 验证命令与实测结果（实现 commit `89b09bf` + 本文档记录前工作树）
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m pytest tests/ -q` | **1566 passed, 7 skipped in 557.34s (0:09:17)**（exit 0） |
+| `PYTHONPATH=src python -m pytest tests/api/test_kanban_transitions.py tests/api/test_pipeline_board.py tests/api/test_alignment_persistence.py tests/api/test_job_applications_api.py tests/storage/test_job_applications.py tests/storage/test_status_lifecycle.py tests/contracts/test_contract.py -q` | **143 passed in 224.39s (0:03:44)**（exit 0） |
+| `PYTHONPATH=src python -m pytest tests/api/test_kanban_transitions.py --collect-only -q` | **23 tests collected**（基线 15 + 新增 8） |
+| `PYTHONPATH=src python -m pytest -n auto --cov=resualign --cov-report=term-missing --cov-fail-under=85 tests/` | **1566 passed, 7 skipped in 191.17s (0:03:11)；Total coverage: 89.43%，Required test coverage of 85% reached**（exit 0） |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | **All checks passed!**（exit 0） |
+| `PYTHONPATH=src PYTHONIOENCODING=utf-8 python -m resualign.tools.modgraph --check` | **✓ 分层棘轮通过（违规 0 项，循环 0 项，api_module._ 站点 0 处）**（exit 0） |
+| `npm install --prefix tests/frontend --no-audit --no-fund` + `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **747 passed, 0 failed**（exit 0） |
+| `node tests/frontend/imports-check.mjs` | **import graph OK**（exit 0） |
+| 行为级红（回退 `src/resualign/job_library/__init__.py` 至 `67b3eab` 基线源码、保留新测试） | **10 failed, 35 passed in 15.19s**（exit 1；恢复后 45 passed） |
+| `git diff --name-only origin/main` | 仅 4 个 Allowed paths：`plans/b20-ra-adj4-contract.md`、`src/resualign/job_library/__init__.py`、`tests/api/test_kanban_transitions.py`、`tests/storage/test_job_applications.py` |
+| `git diff --name-only origin/main -- contracts tests/fixtures/gate src/resualign/gate.py src/resualign/api/routers/kanban.py src/resualign/api/routers/jobs.py src/resualign/api/schemas.py src/resualign/job_library/status_lifecycle.py src/resualign/static` | 空输出（敏感路径零 diff） |
+
+### 12.4 约束与残余（如实披露）
+
+- 本票按 Q1=A/Q2=A/Q3=A/Q4=A/Q5=A 实现：仅 store `bulk_update_status` 逐行前置守卫 + 共享谓词可选目标集（bulk 含 `offer`）；未改 PATCH 行为/文案、既有 rejected 守卫、`_sync_application_for_status` 非 bulk 语义、`status_lifecycle.py`、router、schema、OpenAPI、前端、docs/ADR；无迁移/新列/存量数据清理。
+- delivered 对照现状保持：`withdrawn→applied` append-only 200 + snapshot 追加、`withdrawn→interview/offer` 200、`offer→applied` 200、`interview/offer→applied` 重记 200；其 application 状态/applied_at 漂移属 B20-B，legacy snapshot 口径属 B20-C，均未顺手修。
+- Q5 FSM 旁路（`withdrawn→draft`、`offer→interview`、`offer→draft`）保留现状，另开对齐票；前端 `main.js` / `job-hall.js` 在 200 per-row conflict 时仍弹成功 toast 的 UX 盲区未改（另开票）。
+- 拒绝路径零副作用：不写 `library_jobs` 行、不写 snapshot、不建 application、不改 funnel；bulk 仅在目标集命中时于同一事务 `conn` 多一次 `job_applications` 主键/唯一索引查询。
+
+### 12.5 待办（按契约 §9）
+
+- 开 PR（分支 `shing26/b20-d-adj4` → `main`），由 CI 重跑门禁；独立 `verifier` 全新会话重跑 §6 全部命令并核对 AC；人审四问留痕；owner 书面签收后合并（Implementer 不自行 merge/push main）。
