@@ -573,4 +573,79 @@ git diff --name-only origin/main -- contracts tests/fixtures/gate src/resualign/
 
 ---
 
-## 12. 实施记录（待 owner 裁决 §10 并冻结 v2 后由 Implementer 追加）
+## 12. 实施记录（2026-12-16，Implementer）
+
+- 基线：`origin/main` = `9f599c72ad7ae35a80c2a228dd6cc107aadd02dd`（`git fetch origin` 后无新提交；含 B20-A `1d1b082` / B20-D `9f599c72`）。
+- Owner 裁决：Q1=A、Q2=A、Q3=A、Q4=A、Q5=A、Q6=A（§10 全取推荐；item 219 事件 e3603）。
+- 提交链（分支 `shing26/b20-b-adj2`）：
+  - `9475443` `docs(b20-b): 冻结项2修复契约 v1.0（Q1–Q6 owner 裁决全取推荐）`（冻结契约，仅新增 `plans/b20-ra-adj2-contract.md`）
+  - `a831900` `fix(jobs): delivered revive→applied 对齐 application 事实源（B20-B 项2）`（实现 + 测试；下文验证读数对应此提交内容，采集/重跑时基础树与该提交一致，`git status --short` 在 `a831900` 后为空）
+  - 随后一次提交 `docs(b20-b): 记录项2实施与验证证据` 仅追加本节（最终 PR HEAD 以 `git log` 为准）
+- 范围：`git diff --name-only origin/main` 仅 5 个 Allowed paths：`plans/b20-ra-adj2-contract.md`、`src/resualign/job_library/__init__.py`、`tests/api/test_job_applications_api.py`、`tests/api/test_application_funnel_api.py`、`tests/storage/test_job_applications.py`；敏感路径（`contracts/*`、`tests/fixtures/gate/*`、`src/resualign/gate.py`、`src/resualign/api/routers/jobs.py`、`src/resualign/api/schemas.py`、`src/resualign/job_library/status_lifecycle.py`、`src/resualign/static`、`docs`、`tests/api/test_kanban_transitions.py`、`tests/api/test_pipeline_board.py`、`tests/api/test_local_ingest_snapshots.py`、`tests/contracts/test_contract.py`）零 diff。
+
+### 12.1 实现摘要（`src/resualign/job_library/__init__.py`，+62/-12）
+
+- 新增纯 helper `_aligned_application_status(existing_status, job_status)`（`__init__.py:549-576`）：仅当 job 当前 canonical 阶段 ∈ `{applied, interview, offer}`、application 当前 canonical 状态 ∈ `{offer, withdrawn, rejected}` 且两者不同，返回 job 当前活跃阶段；否则 `None`。不按 `revive` 请求标志分支：非 revive delivered append-only 下 job 仍为 `withdrawn`/`offer`（不活跃或与 app 同值）→ 不触发；已处于 `interview` 等后者不降级。
+- `upsert_job_application` existing 分支（`__init__.py:2846-2897`）：
+  - Q1/Q2：调用同一 helper 对齐 `job_applications.status`（覆盖并取代原 #224 仅 `rejected` 判断，覆盖 `withdrawn`/`offer`/`rejected` → job 活跃阶段）。
+  - Q3=A：`requested_applied = (applied_at or "").strip()`；新行与 `library_jobs.applied_at` 回填继续用 `requested_applied or today`（job 侧时间戳语义不变）；existing 行 `effective_applied = requested_applied or existing.applied_at or applied`（未显式传保留原投递日期，显式传仍覆盖）。
+  - Q5=A：existing 行 `effective_channel = channel.strip() or existing.channel`（未显式传保留原渠道，显式传仍覆盖）；`outcome_at` 不在 UPDATE 列中，维持 #224 保留历史值；`notes` 维持原 `notes or existing.notes`。
+- `_sync_application_for_status` existing 分支（`__init__.py:2741-2757`）：共用同一 helper；当 `target == "applied"` 且 helper 命中时追加 `status = ?`；`target ∈ ("interview","offer")` 原 `status`/`outcome_at` 赋值与 `applied_at` 保留口径不变；`withdrawn/rejected` 分支不变。
+- 未改：`_resolve_job_update_lifecycle`（#226/B20-A/B20-D 守卫与 422 文案）、`_persist_job_update`（`should_snapshot`/`_insert_application_snapshot`）、`bulk_update_status`（B20-D 零改动）、`status_lifecycle.py`、router `jobs.py`、`schemas.py`、OpenAPI/contracts、gate/fixtures、前端、docs/ADR；无 schema/迁移/存量回填（Q4=A/Q6=A）。
+
+### 12.2 新增测试（仅追加，零既有断言改动）
+
+- `tests/api/test_job_applications_api.py`（34 → 42，+8）：
+  - `test_revive_delivered_withdrawn_to_applied_aligns_application_and_keeps_facts`
+  - `test_revive_delivered_offer_to_applied_aligns_application_and_keeps_facts`
+  - `test_revive_rejected_to_applied_keeps_original_applied_at_and_channel`
+  - `test_revive_applied_with_explicit_applied_at_updates_both_job_and_application`
+  - `test_revive_delivered_withdrawn_to_interview_keeps_application_aligned`（Q2=A 回归锁）
+  - `test_patch_non_revive_delivered_withdrawn_to_applied_keeps_terminal_status_and_date`（A 票对照 + Q3/Q5=A）
+  - `test_patch_non_revive_delivered_offer_to_applied_keeps_offer_status_and_facts`（A 票对照 + Q3/Q5=A）
+  - `test_revive_delivered_withdrawn_to_applied_timeline_has_no_stale_outcome`（消费者 timeline）
+- `tests/api/test_application_funnel_api.py`（3 → 4，+1）：`test_funnel_after_revive_offer_to_applied_reflects_applied_status`
+- `tests/storage/test_job_applications.py`（22 → 32，+10）：
+  - `test_upsert_job_application_aligns_terminal_status_after_revive_at_store[withdrawn|offer|rejected]`（3）
+  - `test_sync_job_application_status_applied_aligns_after_revive_at_store[withdrawn|offer|rejected]`（3）
+  - `test_upsert_job_application_preserves_applied_at_without_explicit_date`
+  - `test_upsert_job_application_preserves_channel_when_not_provided`
+  - `test_upsert_job_application_does_not_align_when_job_stays_terminal[withdrawn|offer]`（2）
+- 相关文件收集计数（`--collect-only -q` 实测）：`test_job_applications_api.py` 42、`tests/storage/test_job_applications.py` 32、`test_application_funnel_api.py` 4；其余基线文件不变：`test_pipeline_board.py` 12、`tests/storage/test_status_lifecycle.py` 26、`test_timeline_followup.py` 8、`test_kanban_transitions.py` 23、`tests/contracts/test_contract.py` 8、`test_local_ingest_snapshots.py` 11。新增总计 +19。
+
+### 12.3 行为级红（基线生产代码 + 保留新测试）与转绿
+
+- 采集方式：保存生产 diff 后 `git checkout 9475443 -- src/resualign/job_library/__init__.py`（基线实现），保留全部新测试运行；随后 `git apply` 恢复修复。
+- **基线红命令**：
+  `PYTHONPATH=src python -m pytest tests/api/test_job_applications_api.py tests/api/test_application_funnel_api.py tests/storage/test_job_applications.py -q -k "revive_delivered_withdrawn_to_applied_aligns or revive_delivered_offer_to_applied_aligns or revive_rejected_to_applied_keeps_original or revive_applied_with_explicit or revive_delivered_withdrawn_to_interview_keeps or patch_non_revive_delivered_withdrawn_to_applied_keeps or patch_non_revive_delivered_offer_to_applied_keeps or timeline_has_no_stale_outcome or funnel_after_revive_offer or aligns_terminal_status_after_revive or sync_job_application_status_applied or preserves_applied_at_without or preserves_channel_when_not or does_not_align_when_job_stays"`
+  → **`18 failed, 1 passed, 59 deselected in 59.30s`**，exit 1。唯一基线即绿者为 `test_revive_delivered_withdrawn_to_interview_keeps_application_aligned`（Q2=A 要求的已对齐回归锁）。
+- 红失败语义（实测断言摘录，匹配 §5 AC1）：
+  - status 漂移：`assert 'withdrawn' == 'applied'`（API withdrawn revive、store upsert/sync withdrawn）；`assert 'offer' == 'applied'`（API offer revive、funnel offer row、store upsert/sync offer）；`assert 'rejected' == 'applied'`（store sync rejected）。
+  - `applied_at` 被改写：`assert '2026-12-16' == '2026-11-01'`（withdrawn/offer/rejected revive 与显式日期用例、非 revive 对照、store 对齐/非对齐）；`assert '2026-12-16' == '2026-10-28'`（无显式日期 upsert 保留原日期）。
+  - 渠道清空：`assert '' == '官网'`（无 channel upsert 保留）。
+  - timeline 残余旧终态：`assert not [{'kind': 'outcome', 'label': '投递结果：withdrawn', ...}]`。
+- **修复后同命令**：`19 passed, 59 deselected in 20.74s`，exit 0。
+
+### 12.4 验证读数（HEAD `a831900` 内容，2026-12-16）
+
+| 命令（仓库根，`PYTHONPATH=src`） | 实测结果 |
+| --- | --- |
+| `python -m pytest tests/ -q`（全量） | **1585 passed, 7 skipped in 457.48s (0:07:37)**，exit 0（基线 1566 passed + 新增 19 = 1585；skipped 持平 7） |
+| `pytest` 相关子集 8 文件（§6 第 2 条） | **155 passed in 114.13s (0:01:54)**，exit 0（基线 136 + 19） |
+| 新增用例精确 filter（§12.3） | 19 passed in 20.74s，exit 0 |
+| `python -m pytest -n auto --cov=resualign --cov-report=term-missing --cov-fail-under=85 tests/` | **1585 passed, 7 skipped in 191.78s (0:03:11)**；`TOTAL 12252 1296 89%`；`Required test coverage of 85% reached. Total coverage: 89.42%`；exit 0 |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | `All checks passed!`，exit 0 |
+| `PYTHONPATH=src PYTHONIOENCODING=utf-8 python -m resualign.tools.modgraph --check` | `✓ 分层棘轮通过（违规 0 项，循环 0 项，api_module._ 站点 0 处）`，exit 0 |
+| `npm install --prefix tests/frontend --no-audit --no-fund` + `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | `tests 747 / pass 747 / fail 0`，exit 0（注：`tests/frontend/node_modules` 为本地安装、git 忽略，不在 diff） |
+| `node tests/frontend/imports-check.mjs` | `import graph OK`，exit 0 |
+| `git diff --name-only origin/main` | 仅 5 个 Allowed paths（见本节头）；敏感路径命令输出为空 |
+| `git status --short`（`a831900` 后） | 空（仅 §12 文档追加在下一提交中） |
+
+### 12.5 与既有口径/相邻票核对
+
+- #226 / B20-A：`tests/api/test_job_applications_api.py`（#226 两用例 + B20-A 全部用例）与 `tests/storage/test_job_applications.py`（#226/B20-A 全部用例）原样通过；never-delivered 422 文案与无副作用未变。
+- B20-D：`tests/api/test_kanban_transitions.py`（含 delivered bulk `withdrawn→applied` 保持 withdrawn、`withdrawn→interview` 对齐、`offer→applied` 保持 offer、append-only 重记）23 tests 原样通过；`bulk_update_status` 零 diff。
+- A 票/#224 对照：#224 `test_revive_rejected_job_to_applied_aligns_application` 原样通过；`test_revive_delivered_withdrawn_keeps_existing_application` 原样通过（修复后额外满足 status/date/channel 对齐，未改其断言）；`test_patch_non_revive_delivered_withdrawn_to_applied_stays_append_only`、`test_patch_applied_at_only_delivered_withdrawn_stays_allowed` 原样通过。
+- Q4 快照：未改快照写入；`tests/api/test_local_ingest_snapshots.py` 11 tests 原样通过；新增 B20-B 测试未对 revive legacy snapshot 行数作策略断言。
+- Q6：无迁移/回填/存量数据操作；无真实 `data/`、日志、密钥读写。
+- 遗留（按契约范围外）：B20-C（legacy snapshot revive 副作用）、bulk FSM 旁路、存量漂移行回填均未触碰，留原票/owner 后续裁决。
