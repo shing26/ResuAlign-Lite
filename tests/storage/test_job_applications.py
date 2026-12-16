@@ -152,3 +152,123 @@ def test_funnel_counts(tmp_path):
     assert counts["versions"] == 1
     assert counts["accepted_diffs"] == 2
     assert counts["applications"] == 1
+
+
+# --- B20-A (item 1): store-level guards for never-delivered closed terminals ---
+
+
+@pytest.mark.parametrize("target", ["applied", "interview"])
+def test_non_revive_withdrawn_delivered_target_without_fact_is_rejected_at_store(
+    tmp_path, target
+):
+    """B20-A AC1/AC2: direct store call is rejected before any persistence."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    withdrawn = store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    assert withdrawn["status"] == "withdrawn"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+
+    with pytest.raises(StatusTransitionError) as excinfo:
+        store.update_job(TENANT, job["job_id"], status=target, revive=False)
+    detail = str(excinfo.value)
+    assert "从未投递" in detail
+    assert "记录投递" in detail
+
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "withdrawn"
+    assert current["applied_at"] is None
+    assert current["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+def test_applied_at_only_on_never_delivered_withdrawn_is_rejected_at_store(tmp_path):
+    """B20-A AC1/AC2 (Q2=A): applied_at-only is guarded at the store too."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    withdrawn = store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    assert withdrawn["status"] == "withdrawn"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+
+    with pytest.raises(StatusTransitionError) as excinfo:
+        store.update_job(TENANT, job["job_id"], applied_at="2026-11-01")
+    detail = str(excinfo.value)
+    assert "从未投递" in detail
+    assert "记录投递" in detail
+
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "withdrawn"
+    assert current["applied_at"] is None
+    assert current["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["applied", "interview", "revive_applied", "applied_at"],
+)
+def test_dirty_rejected_without_application_is_rejected_at_store(tmp_path, action):
+    """B20-A Q3=A: rejected dirty rows without a delivery fact take the same guard."""
+    import sqlite3
+
+    store = _store(tmp_path)
+    job = _job(store)
+    store.save_final_draft(TENANT, job["job_id"], "定稿正文")
+    store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute(
+            "UPDATE library_jobs SET status = 'rejected' "
+            "WHERE job_id = ? AND tenant_id = ?",
+            (job["job_id"], TENANT),
+        )
+        conn.commit()
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+
+    kwargs = {
+        "applied": {"status": "applied", "revive": False},
+        "interview": {"status": "interview", "revive": False},
+        "revive_applied": {"status": "applied", "revive": True},
+        "applied_at": {"applied_at": "2026-11-01"},
+    }[action]
+    with pytest.raises(StatusTransitionError) as excinfo:
+        store.update_job(TENANT, job["job_id"], **kwargs)
+    detail = str(excinfo.value)
+    assert "从未投递" in detail
+    assert "记录投递" in detail
+
+    current = store.get_job(TENANT, job["job_id"])
+    assert current["status"] == "rejected"
+    assert current["applied_at"] is None
+    assert current["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []
+    assert store.list_application_snapshots(TENANT, job["job_id"]) == []
+
+
+@pytest.mark.parametrize("payload", [{"applied_at": ""}, {"applied_at": None}])
+def test_applied_at_clear_on_never_delivered_withdrawn_is_allowed_at_store(
+    tmp_path, payload
+):
+    """B20-A AC5: clearing applied_at is not a delivery and stays allowed."""
+    store = _store(tmp_path)
+    job = _job(store)
+    store.update_job(
+        TENANT, job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    cleared = store.update_job(TENANT, job["job_id"], **payload)
+    assert cleared["status"] == "withdrawn"
+    assert cleared["applied_at"] is None
+    assert cleared["rejected_at"] == "2026-12-01"
+    assert store.get_job_application(TENANT, job["job_id"]) is None
+    assert store.list_job_applications(TENANT) == []

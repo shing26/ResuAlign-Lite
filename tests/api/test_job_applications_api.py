@@ -544,3 +544,236 @@ def test_revive_delivered_withdrawn_keeps_existing_application(target):
     assert _application(job["job_id"]).status_code == 200
     assert len(api_module._jobs.list_job_applications("local")) == 1
     assert _funnel_applications() == 1
+
+
+# --- B20-A (item 1): never-delivered withdrawn/rejected must not fabricate delivery ---
+
+
+def test_patch_non_revive_withdrawn_to_applied_never_delivered_is_rejected():
+    """B20-A AC1/AC2: non-revive applied on an undelivered withdrawn job is 422."""
+    job = _job()
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert _application(job["job_id"]).status_code == 404
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert "detail" in body
+    assert "从未投递" in body["detail"]
+    assert "记录投递" in body["detail"]
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    assert api_module._jobs.list_job_applications("local") == []
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+def test_patch_non_revive_withdrawn_to_applied_never_delivered_leaves_no_snapshot():
+    """B20-A AC1/AC2: rejection happens before persistence, so no snapshot row."""
+    job = _job()
+    _save_draft(job["job_id"])
+    assert api_module._jobs.list_application_snapshots(
+        "local", job["job_id"]
+    ) == []
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 422, response.text
+    assert "从未投递" in response.json()["detail"]
+    assert "记录投递" in response.json()["detail"]
+    assert api_module._jobs.list_application_snapshots(
+        "local", job["job_id"]
+    ) == []
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+def test_patch_applied_at_only_on_never_delivered_withdrawn_is_rejected():
+    """B20-A AC1/AC2 (Q2=A): applied_at-only must not imply a delivery."""
+    job = _job()
+    _save_draft(job["job_id"])
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"applied_at": "2026-11-01"}
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "从未投递" in detail
+    assert "记录投递" in detail
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    assert api_module._jobs.list_job_applications("local") == []
+    assert api_module._jobs.list_application_snapshots(
+        "local", job["job_id"]
+    ) == []
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+@pytest.mark.parametrize(
+    ("withdrawn_status", "target"),
+    [
+        ("withdrawn", "已投递"),
+        ("放弃", "applied"),
+        ("放弃", "已投递"),
+        ("withdrawn", "面试中"),
+    ],
+)
+def test_patch_non_revive_withdrawn_to_applied_alias_is_rejected(
+    withdrawn_status, target
+):
+    """B20-A AC1: canonical aliases take the same 422 guard path."""
+    job = _job()
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": withdrawn_status, "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": target}
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "从未投递" in detail
+    assert "记录投递" in detail
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    assert api_module._jobs.list_job_applications("local") == []
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert not job_now["applied_at"]
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+@pytest.mark.parametrize("payload", [{"applied_at": None}, {"applied_at": ""}])
+def test_patch_applied_at_clear_on_never_delivered_withdrawn_is_allowed(payload):
+    """B20-A AC5: clearing applied_at is not a delivery and stays allowed."""
+    job = _job()
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "withdrawn", "rejected_at": "2026-12-01"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    response = client.patch("/api/jobs/" + job["job_id"], json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["applied_at"] is None
+    assert _application(job["job_id"]).status_code == 404
+    assert _funnel_applications() == 0
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert job_now["rejected_at"] == "2026-12-01"
+
+
+def test_patch_dirty_rejected_without_application_is_rejected():
+    """B20-A Q3=A: rejected dirty data without a delivery fact gets the same guard."""
+    import sqlite3
+
+    job = _job()
+    _save_draft(job["job_id"])
+    api_module._jobs.update_job(
+        "local", job["job_id"], status="withdrawn", rejected_at="2026-12-01"
+    )
+    with sqlite3.connect(api_module._jobs.db_path) as conn:
+        conn.execute(
+            "UPDATE library_jobs SET status = 'rejected' WHERE job_id = ?",
+            (job["job_id"],),
+        )
+        conn.commit()
+    assert _application(job["job_id"]).status_code == 404
+
+    for payload in ({"status": "applied"}, {"applied_at": "2026-11-01"}):
+        response = client.patch("/api/jobs/" + job["job_id"], json=payload)
+        assert response.status_code == 422, (payload, response.text)
+        detail = response.json()["detail"]
+        assert "从未投递" in detail
+        assert "记录投递" in detail
+        assert _application(job["job_id"]).status_code == 404
+        assert _funnel_applications() == 0
+        assert api_module._jobs.list_job_applications("local") == []
+        assert api_module._jobs.list_application_snapshots(
+            "local", job["job_id"]
+        ) == []
+        job_now = client.get("/api/jobs/" + job["job_id"]).json()
+        assert canonical_status(job_now["status"]) == "rejected"
+        assert not job_now["applied_at"]
+        assert job_now["rejected_at"] == "2026-12-01"
+
+
+# --- B20-A AC4: delivered controls stay unchanged ---
+
+
+def test_patch_non_revive_delivered_withdrawn_to_applied_stays_append_only():
+    """B20-A AC4 (Q3=A): with an application fact the legacy path stays 200."""
+    job = _job()
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    assert recorded.status_code == 200, recorded.text
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "withdrawn"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert _funnel_applications() == 1
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 200, response.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert _application(job["job_id"]).status_code == 200
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
+
+
+def test_patch_applied_at_only_delivered_withdrawn_stays_allowed():
+    """B20-A AC4: applied_at-only on a delivered withdrawn job stays 200."""
+    job = _job()
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application", json={"channel": "官网"}
+    )
+    assert recorded.status_code == 200, recorded.text
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "withdrawn"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert _funnel_applications() == 1
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"applied_at": "2026-11-02"}
+    )
+    assert response.status_code == 200, response.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert job_now["applied_at"] == "2026-11-02"
+    assert _application(job["job_id"]).status_code == 200
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
