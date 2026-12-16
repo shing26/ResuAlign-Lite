@@ -506,6 +506,39 @@ def _validate_job_update(fields: dict[str, Any]) -> None:
     _validate_alignment_reason(fields.get("alignment_reason"))
 
 
+_CLOSED_TERMINAL_DELIVERY_STATUSES = frozenset({"withdrawn", "rejected"})
+_DELIVERED_STAGE_STATUSES = frozenset({"applied", "interview"})
+
+
+def _is_closed_terminal_delivery_transition(
+    current_status: str | None,
+    target_status: str | None,
+) -> bool:
+    """True when a closed terminal status targets a delivered stage."""
+    return (
+        canonical_status(current_status or "")
+        in _CLOSED_TERMINAL_DELIVERY_STATUSES
+        and canonical_status(target_status or "") in _DELIVERED_STAGE_STATUSES
+    )
+
+
+def _closed_terminal_without_delivery_fact(
+    current_status: str | None,
+    target_status: str | None,
+    *,
+    has_application: bool,
+) -> bool:
+    """Issue B20-A (item 1): a closed terminal job without an application row
+    must not enter or be marked as a delivered stage.
+
+    Pure predicate shared by the PATCH lifecycle guard and the B20-D bulk
+    follow-up (which keeps its own caller behavior unchanged in this ticket).
+    """
+    return not has_application and _is_closed_terminal_delivery_transition(
+        current_status, target_status
+    )
+
+
 def _resolve_job_update_lifecycle(
     store: "JobLibraryStore",
     tenant_id: str,
@@ -516,25 +549,51 @@ def _resolve_job_update_lifecycle(
 ) -> tuple[bool, str | None, bool]:
     """Resolve status transitions and return ``(append_only, applied_at, found)``."""
     status = fields.get("status")
-    if status is None:
+    # B20-A (Q2=A): an applied_at-only edit can imply delivery. When status is
+    # absent and applied_at is empty (omitted/clear), keep the old fast path.
+    if status is None and not fields.get("applied_at"):
         return False, None, True
     current = store.get_job(tenant_id, job_id)
     if current is None:
         return False, None, False
     current_status = canonical_status(current.get("status"))
+    if status is None:
+        if _is_closed_terminal_delivery_transition(current_status, "applied"):
+            has_application = (
+                store.get_job_application(tenant_id, job_id) is not None
+            )
+            if _closed_terminal_without_delivery_fact(
+                current_status,
+                "applied",
+                has_application=has_application,
+            ):
+                raise StatusTransitionError(
+                    "从未投递的岗位不能通过编辑投递日期隐式记录投递；"
+                    "请使用记录投递或先重新打开为草稿"
+                )
+        return False, None, True
     target_status = canonical_status(status)
-    if (
-        revive
-        and current_status == "withdrawn"
-        and target_status in ("applied", "interview")
-        and store.get_job_application(tenant_id, job_id) is None
-    ):
-        # Issue #226 (Q1=A/Q2=A/Q3=A): a withdrawn job without a delivery
-        # fact must not revive into a delivered stage and fabricate one.
-        raise StatusTransitionError(
-            "从未投递的岗位不能重新打开为已投递/面试中；"
-            "请使用记录投递或先重新打开为草稿"
+    if _is_closed_terminal_delivery_transition(current_status, target_status):
+        has_application = (
+            store.get_job_application(tenant_id, job_id) is not None
         )
+        if _closed_terminal_without_delivery_fact(
+            current_status,
+            target_status,
+            has_application=has_application,
+        ):
+            if revive:
+                # Issue #226 (Q1=A/Q2=A/Q3=A): keep the existing revive detail.
+                raise StatusTransitionError(
+                    "从未投递的岗位不能重新打开为已投递/面试中；"
+                    "请使用记录投递或先重新打开为草稿"
+                )
+            # B20-A (Q1=A/Q3=A): do not enter the append-only branch for a
+            # closed terminal job with no delivery fact.
+            raise StatusTransitionError(
+                "从未投递的岗位不能直接标记为已投递/面试中；"
+                "请使用记录投递或先重新打开为草稿"
+            )
     if (
         not revive
         and canonical_status(status) == "applied"
