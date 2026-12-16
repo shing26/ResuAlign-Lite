@@ -777,3 +777,249 @@ def test_patch_applied_at_only_delivered_withdrawn_stays_allowed():
     assert _application(job["job_id"]).status_code == 200
     assert len(api_module._jobs.list_job_applications("local")) == 1
     assert _funnel_applications() == 1
+
+
+# --- B20-B (item 2): delivered revive -> applied aligns the application fact source ---
+
+
+def _record_then_withdraw(
+    job_id: str,
+    *,
+    applied_at: str = "2026-11-01",
+    channel: str = "官网",
+    outcome_at: str = "2026-11-20",
+) -> None:
+    recorded = client.post(
+        "/api/jobs/" + job_id + "/application",
+        json={"channel": channel, "applied_at": applied_at},
+    )
+    assert recorded.status_code == 200, recorded.text
+    withdrawn = client.patch(
+        "/api/jobs/" + job_id + "/application",
+        json={"status": "withdrawn", "outcome_at": outcome_at},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+
+def test_revive_delivered_withdrawn_to_applied_aligns_application_and_keeps_facts():
+    """B20-B Q1/Q2/Q3/Q5: revive withdrawn -> applied aligns fact source."""
+    job = _job()
+    _save_draft(job["job_id"])
+    _record_then_withdraw(job["job_id"])
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "applied"
+    assert job_now["applied_at"] == "2026-11-01"
+
+    application = _application(job["job_id"])
+    assert application.status_code == 200, application.text
+    body = application.json()
+    assert body["status"] == "applied"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["outcome_at"] == "2026-11-20"
+    assert body["channel"] == "官网"
+    assert body["final_draft_version"] == 1
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
+
+
+def test_revive_delivered_offer_to_applied_aligns_application_and_keeps_facts():
+    """B20-B Q1/Q2/Q3: revive offer -> applied aligns fact source."""
+    job = _job()
+    _save_draft(job["job_id"])
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"channel": "官网", "applied_at": "2026-11-01"},
+    )
+    assert recorded.status_code == 200, recorded.text
+    offered = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "offer", "offer_at": "2026-11-15"},
+    )
+    assert offered.status_code == 200, offered.text
+    offer_app = _application(job["job_id"]).json()
+    assert offer_app["status"] == "offer"
+    outcome_at = offer_app["outcome_at"]
+    assert outcome_at
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "applied"
+    assert job_now["applied_at"] == "2026-11-01"
+    assert job_now["offer_at"] == "2026-11-15"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "applied"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["outcome_at"] == outcome_at
+    assert body["channel"] == "官网"
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
+
+
+def test_revive_rejected_to_applied_keeps_original_applied_at_and_channel():
+    """B20-B Q3/Q5: #224 status alignment keeps the original delivery facts."""
+    job = _job()
+    _save_draft(job["job_id"])
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"channel": "官网", "applied_at": "2026-11-01"},
+    )
+    assert recorded.status_code == 200, recorded.text
+    rejected = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "rejected", "outcome_at": "2026-12-07"},
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "applied"
+    assert job_now["applied_at"] == "2026-11-01"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "applied"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["outcome_at"] == "2026-12-07"
+    assert body["channel"] == "官网"
+
+
+def test_revive_applied_with_explicit_applied_at_updates_both_job_and_application():
+    """B20-B Q3: an explicit applied_at still overrides both projections."""
+    job = _job()
+    _save_draft(job["job_id"])
+    _record_then_withdraw(job["job_id"])
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True, "applied_at": "2026-10-01"},
+    )
+    assert revived.status_code == 200, revived.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert job_now["applied_at"] == "2026-10-01"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "applied"
+    assert body["applied_at"] == "2026-10-01"
+    assert body["channel"] == "官网"
+
+
+def test_revive_delivered_withdrawn_to_interview_keeps_application_aligned():
+    """B20-B Q2 regression: revive -> interview was already aligned."""
+    job = _job()
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"channel": "官网", "applied_at": "2026-11-01"},
+    )
+    assert recorded.status_code == 200, recorded.text
+    withdrawn = client.patch(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"status": "withdrawn", "outcome_at": "2026-11-20"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "interview", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "interview"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "interview"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["outcome_at"] == "2026-11-20"
+    assert body["channel"] == "官网"
+
+
+def test_patch_non_revive_delivered_withdrawn_to_applied_keeps_terminal_status_and_date():
+    """B20-B Q2/Q3/Q5: the non-revive append-only control keeps terminal facts."""
+    job = _job()
+    _save_draft(job["job_id"])
+    _record_then_withdraw(job["job_id"])
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 200, response.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "withdrawn"
+    assert job_now["applied_at"] == "2026-11-01"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "withdrawn"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["channel"] == "官网"
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
+
+
+def test_patch_non_revive_delivered_offer_to_applied_keeps_offer_status_and_facts():
+    """B20-B Q2/Q3/Q5: non-revive offer append-only keeps offer facts."""
+    job = _job()
+    _save_draft(job["job_id"])
+    recorded = client.post(
+        "/api/jobs/" + job["job_id"] + "/application",
+        json={"channel": "官网", "applied_at": "2026-11-01"},
+    )
+    assert recorded.status_code == 200, recorded.text
+    offered = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "offer", "offer_at": "2026-11-15"},
+    )
+    assert offered.status_code == 200, offered.text
+    outcome_at = _application(job["job_id"]).json()["outcome_at"]
+
+    response = client.patch(
+        "/api/jobs/" + job["job_id"], json={"status": "applied"}
+    )
+    assert response.status_code == 200, response.text
+    job_now = client.get("/api/jobs/" + job["job_id"]).json()
+    assert canonical_status(job_now["status"]) == "offer"
+    assert job_now["applied_at"] == "2026-11-01"
+    assert job_now["offer_at"] == "2026-11-15"
+
+    body = _application(job["job_id"]).json()
+    assert body["status"] == "offer"
+    assert body["applied_at"] == "2026-11-01"
+    assert body["outcome_at"] == outcome_at
+    assert body["channel"] == "官网"
+    assert len(api_module._jobs.list_job_applications("local")) == 1
+    assert _funnel_applications() == 1
+
+
+def test_revive_delivered_withdrawn_to_applied_timeline_has_no_stale_outcome():
+    """B20-B consumer: timeline drops the stale terminal outcome and date."""
+    job = _job()
+    _save_draft(job["job_id"])
+    _record_then_withdraw(job["job_id"])
+    revived = client.patch(
+        "/api/jobs/" + job["job_id"],
+        json={"status": "applied", "revive": True},
+    )
+    assert revived.status_code == 200, revived.text
+
+    timeline = client.get("/api/jobs/" + job["job_id"] + "/timeline")
+    assert timeline.status_code == 200, timeline.text
+    events = timeline.json()["events"]
+    assert not [event for event in events if event["kind"] == "outcome"]
+    application_events = [
+        event for event in events if event["kind"] == "application"
+    ]
+    assert len(application_events) == 1
+    assert "2026-11-01" in application_events[0]["detail"]
+    assert "官网" in application_events[0]["detail"]

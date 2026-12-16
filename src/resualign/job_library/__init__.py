@@ -546,6 +546,35 @@ def _closed_terminal_without_delivery_fact(
     )
 
 
+_ACTIVE_APPLICATION_STAGE_STATUSES = frozenset({"applied", "interview", "offer"})
+_TERMINAL_APPLICATION_STATUSES = frozenset({"offer", "withdrawn", "rejected"})
+
+
+def _aligned_application_status(
+    existing_status: str | None,
+    job_status: str | None,
+) -> str | None:
+    """Issue B20-B (item 2): target status for a terminal application row.
+
+    Pure predicate shared by the application-sync write paths. When the job
+    projection has already moved to an active stage while the fact source is
+    still stuck on a terminal status (for example revived ``withdrawn`` /
+    ``offer`` / ``rejected`` -> ``applied``), return the job's canonical
+    stage so the caller can align ``job_applications.status``. A non-revive
+    append-only move leaves the job status terminal, and a later-stage
+    application (``interview``) is never downgraded, so both return ``None``.
+    """
+    current = canonical_status(job_status or "")
+    existing = canonical_status(existing_status or "")
+    if (
+        current in _ACTIVE_APPLICATION_STAGE_STATUSES
+        and existing in _TERMINAL_APPLICATION_STATUSES
+        and current != existing
+    ):
+        return current
+    return None
+
+
 def _resolve_job_update_lifecycle(
     store: "JobLibraryStore",
     tenant_id: str,
@@ -2712,11 +2741,19 @@ class JobLibraryStore(_SqliteStore):
             (existing["applied_at"] or "").strip() or applied,
             now,
         ]
+        aligned_status = _aligned_application_status(
+            existing["status"], job["status"]
+        )
         if target in ("interview", "offer"):
             assignments.append("status = ?")
             params.append(target)
             assignments.append("outcome_at = ?")
             params.append(existing["outcome_at"] or self._today_string())
+        elif target == "applied" and aligned_status is not None:
+            # B20-B (Q1=A/Q2=A): revive already moved the job back to an
+            # active stage; align the fact source with the job projection.
+            assignments.append("status = ?")
+            params.append(aligned_status)
         params.extend([tenant_id, job_id])
         conn.execute(
             f"UPDATE job_applications SET {', '.join(assignments)}"
@@ -2775,7 +2812,8 @@ class JobLibraryStore(_SqliteStore):
         ``draft_sha256=''``.
         """
         now = time.time()
-        applied = (applied_at or "").strip() or self._today_string()
+        requested_applied = (applied_at or "").strip()
+        applied = requested_applied or self._today_string()
         with self._lock:
             self._ensure_initialized()
             with self._connect() as conn:
@@ -2808,28 +2846,40 @@ class JobLibraryStore(_SqliteStore):
                         ),
                     )
                 else:
-                    current_status = canonical_status(job["status"])
-                    if (
-                        canonical_status(existing["status"]) == "rejected"
-                        and current_status in ("applied", "interview", "offer")
-                    ):
-                        # Issue #224: an explicit revive already moved the job
-                        # back to an active stage; align the fact source so the
-                        # funnel does not stay stuck on the terminal rejection.
+                    aligned_status = _aligned_application_status(
+                        existing["status"], job["status"]
+                    )
+                    if aligned_status is not None:
+                        # Issue #224 / B20-B (Q1=A/Q2=A): a revive already
+                        # moved the job back to an active stage; align the
+                        # fact source so the funnel does not stay stuck on
+                        # the terminal application status.
                         conn.execute(
                             "UPDATE job_applications SET status = ?,"
                             " updated_at = ?"
                             " WHERE tenant_id = ? AND job_id = ?",
-                            (current_status, now, tenant_id, job_id),
+                            (aligned_status, now, tenant_id, job_id),
                         )
+                    # B20-B (Q3=A/Q5=A): a refresh without an explicit date or
+                    # channel keeps the recorded delivery facts; explicit
+                    # values still override them.
+                    effective_channel = (
+                        channel.strip() or (existing["channel"] or "").strip()
+                    )
+                    effective_applied = (
+                        requested_applied
+                        or (existing["applied_at"] or "").strip()
+                        or applied
+                    )
                     conn.execute(
                         "UPDATE job_applications SET version_id = ?,"
                         " final_draft_version = ?, draft_sha256 = ?, channel = ?,"
                         " applied_at = ?, notes = ?, updated_at = ?"
                         " WHERE tenant_id = ? AND job_id = ?",
                         (
-                            version_id, draft_version, sha, channel.strip(),
-                            applied, notes or (existing["notes"] or ""), now,
+                            version_id, draft_version, sha, effective_channel,
+                            effective_applied,
+                            notes or (existing["notes"] or ""), now,
                             tenant_id, job_id,
                         ),
                     )
