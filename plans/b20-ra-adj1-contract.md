@@ -391,3 +391,63 @@ git diff --name-only origin/main -- contracts tests/fixtures/gate src/resualign/
 | --- | --- | --- |
 | v1 草案 | 2026-12-16 | B20-A 只读勘察 worker 初稿（基线 `e4462e0f39329e220f8fe26ad4210be71cb5d623`）：复现路径与实测（含 store 直调、applied_at-only、对照路径）、file:line 现状、候选修复面、Allowed paths、AC、验证命令、Forbidden、owner Q1–Q3。**未冻结、未实现、未提交。** |
 | v1.0 冻结 | 2026-12-16 | owner 裁决 Q1–Q3 全取推荐（A/A/A，item 221 事件 e3563）；状态行改已冻结；实现方开工，先单独提交冻结契约再实现 | owner 书面答复 item 221 |
+
+---
+
+## 12. 实施记录（2026-12-16，B20-A 项1）
+
+- 开工基线：`origin/main` = `e4462e0f39329e220f8fe26ad4210be71cb5d623`（`git fetch origin` 后未前进）。
+- owner 裁决：item 221 事件 e3563，Q1=A、Q2=A、Q3=A（全取推荐）。
+- 提交：
+  - `cfb53d8` `docs(b20-a): 冻结项1修复契约 v1.0（Q1–Q3 owner 裁决全取推荐）`
+  - `567706317d4046b58cf2846a95e4841b5f0da95f` `fix(jobs): 拒绝从未投递关闭终态隐式建立投递事实（B20-A 项1）`
+  - 本文档记录 commit：`docs(b20-a): 记录项1实施与验证证据`（仅 `plans/b20-ra-adj1-contract.md`）
+- 分支：`shing26/b20-ra-audit`；变更均在 §4 Allowed paths。
+
+### 12.1 实现摘要
+
+- `src/resualign/job_library/__init__.py:513-538`：抽出内部纯谓词 `_is_closed_terminal_delivery_transition(current_status, target_status)` 与 `_closed_terminal_without_delivery_fact(current_status, target_status, *, has_application)`；closed terminal 为 canonical `withdrawn`/`rejected`，目标为 canonical `applied`/`interview`，`has_application=True` 直接返回 False。不新增公共 API，供 B20-D bulk 后续复用；本票不改 `bulk_update_status`。
+- `src/resualign/job_library/__init__.py::_resolve_job_update_lifecycle`（`:542-635`）：
+  - 显式 status：在 `:597` append-only 分支之前，若 closed terminal + 目标 `applied`/`interview` + 更新前 `store.get_job_application(tenant_id, job_id) is None` → 抛 `StatusTransitionError`。`revive=True` 保留 #226 原文案「从未投递的岗位不能重新打开为已投递/面试中；请使用记录投递或先重新打开为草稿」；`revive=False` 抛「从未投递的岗位不能直接标记为已投递/面试中；请使用记录投递或先重新打开为草稿」。
+  - `applied_at`-only（`status is None` 且 `applied_at` 非空）：读取 `current` 后按同一谓词与 application 事实判定；closed terminal 且无 application → 抛 `StatusTransitionError("从未投递的岗位不能通过编辑投递日期隐式记录投递；请使用记录投递或先重新打开为草稿")`。`applied_at` 为 `None`/`""` 走原快路径，不触发；`draft` 路径保持现状；目标 job 不存在返回 `lifecycle_found=False`（router 404）。
+  - 拒绝都发生在 `update_job` 调 `_persist_job_update` 之前；router `jobs.py:836-839` 现有 `UserStoreError → 422` 映射生效；未改 router、schema、`status_lifecycle.py` 纯 FSM、`bulk_update_status`。
+- 测试（未修改任何既有断言）：
+  - `tests/api/test_job_applications_api.py:552-783`：新增显式 withdrawn→applied 422、无 snapshot、applied_at-only 422、中文别名（`放弃`/`已投递`/`面试中`）参数化、`applied_at` null/空串清空放行、dirty rejected 同构防御、delivered 对照 200 不变。
+  - `tests/storage/test_job_applications.py:160-277`：新增 store 直调非 revive withdrawn→applied/interview 拒绝、applied_at-only 拒绝、dirty rejected 参数化防御、清空放行；断言 `StatusTransitionError`、岗位/时间戳不变、无 application/snapshot。
+
+### 12.2 AC 对照
+
+| AC | 结果与证据 |
+| --- | --- |
+| AC1 行为级红 | 仅回退守卫实现（`git checkout cfb53d8 -- src/resualign/job_library/__init__.py`）并保留新测试运行 → **15 failed, 6 passed, 31 deselected in 28.60s（exit 1）**。失败覆盖：API 显式 applied（基线 200）、无 snapshot 用例（基线 200 + snapshot）、applied_at-only（基线 200）、4 个别名参数、dirty rejected；store `[applied]`/dirty applied/revive/applied_at 为 `DID NOT RAISE StatusTransitionError`，`[interview]` 为旧 `Illegal status transition` 不含「从未投递」。6 个通过项为清空语义与 delivered 对照（预期基线即绿）。恢复守卫后收集的 21 个新用例全部通过。 |
+| AC2 拒绝语义 | 新增 API 用例断言 HTTP 422、JSON 含 `detail`、`detail` 含「从未投递」「记录投递」；#226 既有 revive 用例的「不能重新打开」文案与 422 行为原样通过。 |
+| AC3 事实判定 | 守卫只读更新前 `store.get_job_application(...) is None`；已有 application（delivered）不触发；仅 `library_jobs.applied_at` 非空不视为事实；`applied_at`-only 与显式 status 共用 `_closed_terminal_without_delivery_fact`。 |
+| AC4 无副作用 | 拒绝在 `_persist_job_update` 之前；API/store 用例断言岗位 status 保持 `withdrawn`/`rejected`、`applied_at` 未写、`rejected_at` 保留、GET application 404、`list_job_applications` 为空、`list_application_snapshots` 为空、funnel applications 0。 |
+| AC5 合法路径不回归 | 既有 #226 全部测试、`draft→applied/interview/offer/withdrawn`、`draft→rejected` 422、`interview→applied` append-only、timeline applied_at null/空串/省略、本地快照套件均通过；新增 clear 用例 2+2 个通过。 |
+| AC6 交付对照 | 新增 delivered withdrawn 非 revive `status=applied` 用例 200 且岗位保持 `withdrawn`、application 唯一 1 行、funnel 1；delivered withdrawn `applied_at`-only 用例 200 且唯一 1 行；既有 delivered revive #226 用例通过。 |
+| AC7 门禁与证据 | 见 12.3 全部命令 exit 0；全量 `1554 passed, 7 skipped` = 基线 1533 + 新增 21；coverage `89.39%` ≥85%。证据绑定代码 commit `567706317d4046b58cf2846a95e4841b5f0da95f` + `git status --short` 仅 `?? plans/b20-ra-adjacent-audit.md`（上一只读审计任务遗留、本票未改/未提交）。 |
+
+### 12.3 验证命令与实测结果（实现 commit `5677063` + 本文档记录前工作树）
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m pytest tests/ -q` | **1554 passed, 7 skipped in 446.61s (0:07:26)**（exit 0） |
+| `PYTHONPATH=src python -m pytest tests/api/test_job_applications_api.py tests/api/test_pipeline_board.py tests/api/test_timeline_followup.py tests/api/test_local_ingest_snapshots.py tests/storage/test_job_applications.py tests/storage/test_status_lifecycle.py tests/contracts/test_contract.py -q` | **117 passed in 97.00s (0:01:37)**（exit 0） |
+| `PYTHONPATH=src python -m pytest -n auto --cov=resualign --cov-report=term-missing --cov-fail-under=85 tests/` | **1554 passed, 7 skipped in 155.17s (0:02:35)；Total coverage: 89.39%，85% reached**（exit 0） |
+| `python -m ruff check src/ tests/ benchmarks/ run.py` | **All checks passed!**（exit 0） |
+| `PYTHONPATH=src PYTHONIOENCODING=utf-8 python -m resualign.tools.modgraph --check` | **✓ 分层棘轮通过（违规 0 项，循环 0 项，api_module._ 站点 0 处）**（exit 0） |
+| `npm install --prefix tests/frontend --no-audit --no-fund` + `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` | **747 passed, 0 failed**（exit 0） |
+| `node tests/frontend/imports-check.mjs` | **import graph OK**（exit 0） |
+| `git diff --name-only origin/main` | 仅 4 个 Allowed paths：`plans/b20-ra-adj1-contract.md`、`src/resualign/job_library/__init__.py`、`tests/api/test_job_applications_api.py`、`tests/storage/test_job_applications.py` |
+| `git diff --name-only origin/main -- contracts tests/fixtures/gate src/resualign/gate.py src/resualign/api/routers/jobs.py src/resualign/api/schemas.py src/resualign/job_library/status_lifecycle.py tests/api/test_kanban_transitions.py` | 空输出（敏感路径零 diff） |
+
+### 12.4 约束与残余（如实披露）
+
+- 本票未改 `bulk_update_status` 任何行为，也未新增 bulk 断言；`_closed_terminal_without_delivery_fact` 已按纯谓词预留，B20-D 可直接调用。
+- 本票未改 router、schema、OpenAPI、`status_lifecycle.py`、gate fixture、前端/扩展、ADR/docs；无 schema/迁移/新列，无存量脏数据清理或回填。
+- 既有 B20-B（delivered revive→applied 状态漂移）与 B20-C（delivered 路径 legacy snapshot）保持现状；delivered 非 revive `withdrawn→applied` 200 append-only 行为按 Q3=A 未收紧。
+- 拒绝路径不写 `library_jobs` 行、不写 `application_snapshots`、不建 `job_applications`、不改 funnel；`applied_at` 为 null/空串的清除语义与 `draft` 上旧「记录投递」路径保持原样。
+
+### 12.5 待办（按契约 §9）
+
+- 独立 `verifier` 会话重跑 §6 全部命令并核对 AC；人审四问留痕；owner 书面签收后合并（Implementer 不自行 merge）。
