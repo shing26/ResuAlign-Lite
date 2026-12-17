@@ -8,7 +8,7 @@
 
 *Local-First Career Workbench with a Fail-Closed Resume Tailoring Gate*
 
-> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1516 passed / 70 ADR / 完整工作台）。
+> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1525 passed / 7 skipped / 70 ADR / 完整工作台）。
 
 [![CI](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![Version](https://img.shields.io/badge/version-1.1.0-blue?style=flat-square)](./CHANGELOG.md) [![ADR](https://img.shields.io/badge/ADR-0001--0070-orange?style=flat-square)](./docs/adr/) [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
