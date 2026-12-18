@@ -75,6 +75,44 @@ def test_funnel_reports_counts_rows_and_rates():
     assert "样本" in body["note"]
 
 
+def test_funnel_exposes_visibility_counts_empty_and_with_data():
+    """B29-B (#161-A): extended counts are additive and backward compatible."""
+    empty = client.get("/api/analytics/application-funnel").json()["counts"]
+    assert empty["jobs"] == 0
+    assert empty["aligned"] == 0
+    assert empty["usable"] == 0
+    assert empty["drafts"] == 0
+    assert empty["versions"] == 0
+    assert empty["accepted_diffs"] == 0
+    assert empty["applications"] == 0
+    assert empty["started"] == 0
+    assert empty["reason_no_safe_rewrite"] == 0
+    assert empty["reason_model_failed"] == 0
+    assert empty["reason_no_gap"] == 0
+
+    job = client.post(
+        "/api/jobs", json={"title": "后端工程师", "jd_text": "Java 后端"}
+    ).json()
+    # Personal-mode tenant is "local"; read through the endpoint so the test
+    # asserts the HTTP contract rather than internal store calls.
+    api_module._jobs.save_alignment(
+        "local",
+        job["job_id"],
+        diffs=[],
+        usable_diffs=0,
+        alignment_status="failed",
+        alignment_reason="model_failed",
+    )
+    api_module._jobs.record_alignment_run("local")
+    body = client.get("/api/analytics/application-funnel").json()
+    counts = body["counts"]
+    assert counts["jobs"] == 1
+    assert counts["reason_model_failed"] == 1
+    assert counts["started"] == 1
+    assert counts["reason_no_safe_rewrite"] == 0
+    assert counts["reason_no_gap"] == 0
+
+
 def test_funnel_interview_moves_rate():
     job = client.post("/api/jobs", json={"title": "前端工程师", "jd_text": "React"}).json()
     client.post(

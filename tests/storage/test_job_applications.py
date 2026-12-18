@@ -154,6 +154,87 @@ def test_funnel_counts(tmp_path):
     assert counts["applications"] == 1
 
 
+def test_funnel_counts_extended_keys_empty_store(tmp_path):
+    """B29-B (#161-A): empty store returns zero for old and new keys."""
+    store = _store(tmp_path)
+    counts = store.application_funnel_counts(TENANT)
+    assert counts == {
+        "jobs": 0,
+        "aligned": 0,
+        "usable": 0,
+        "drafts": 0,
+        "versions": 0,
+        "accepted_diffs": 0,
+        "applications": 0,
+        "started": 0,
+        "reason_no_safe_rewrite": 0,
+        "reason_model_failed": 0,
+        "reason_no_gap": 0,
+    }
+
+
+def test_funnel_counts_extended_keys_keep_existing_values(tmp_path):
+    """B29-B (#161-A): started + reason_* aggregate persisted facts only."""
+    store = _store(tmp_path)
+    ok_job = store.create_job(TENANT, title="A", jd_text="Java 后端 A")
+    nsr_job = store.create_job(TENANT, title="B", jd_text="Java 后端 B")
+    mf_job = store.create_job(TENANT, title="C", jd_text="Java 后端 C")
+    ng_job = store.create_job(TENANT, title="D", jd_text="Java 后端 D")
+
+    store.save_alignment(
+        TENANT,
+        ok_job["job_id"],
+        diffs=[{"diff_id": "d1"}],
+        alignment_status="succeeded",
+    )
+    store.save_alignment(
+        TENANT,
+        nsr_job["job_id"],
+        diffs=[],
+        usable_diffs=0,
+        alignment_status="failed",
+        alignment_reason="no_safe_rewrite",
+    )
+    store.save_alignment(
+        TENANT,
+        mf_job["job_id"],
+        diffs=[],
+        usable_diffs=0,
+        alignment_status="failed",
+        alignment_reason="model_failed",
+    )
+    store.save_alignment(
+        TENANT,
+        ng_job["job_id"],
+        diffs=[],
+        usable_diffs=0,
+        alignment_status="succeeded",
+        alignment_reason="no_gap",
+    )
+    store.record_alignment_run(TENANT)
+    store.record_alignment_run(TENANT)
+    store.record_alignment_run(TENANT)
+    store.save_final_draft(
+        TENANT, ok_job["job_id"], "定稿", accepted_diff_ids=["d1", "d2"]
+    )
+    store.upsert_job_application(TENANT, ok_job["job_id"], channel="官网")
+
+    counts = store.application_funnel_counts(TENANT)
+    # Existing 7 keys keep their exact semantics/values.
+    assert counts["jobs"] == 4
+    assert counts["aligned"] == 2
+    assert counts["usable"] == 1
+    assert counts["drafts"] == 1
+    assert counts["versions"] == 1
+    assert counts["accepted_diffs"] == 2
+    assert counts["applications"] == 1
+    # New visibility keys.
+    assert counts["started"] == 3
+    assert counts["reason_no_safe_rewrite"] == 1
+    assert counts["reason_model_failed"] == 1
+    assert counts["reason_no_gap"] == 1
+
+
 # --- B20-A (item 1): store-level guards for never-delivered closed terminals ---
 
 
