@@ -8,7 +8,7 @@
 
 *Local-First Career Workbench with a Grounded Resume Tailoring Check*
 
-> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1525 passed / 7 skipped / 70 ADR / 完整工作台）。
+> GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1588 passed / 7 skipped / 70 ADR / 完整工作台）。
 
 [![CI](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/shing26/ResuAlign-Lite/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![Version](https://img.shields.io/badge/version-1.1.0-blue?style=flat-square)](./CHANGELOG.md) [![ADR](https://img.shields.io/badge/ADR-0001--0070-orange?style=flat-square)](./docs/adr/) [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
@@ -253,7 +253,7 @@ python -m pytest tests/e2e --e2e
 python tests/e2e/playwright_smoke.py    # 假 LLM 冒烟：独立端口自启自停，不烧额度
 ```
 
-**测试基线**（2026-12-09 实测，全量 `python -m pytest tests/ -n 4`）：**1525 passed / 7 skipped / 0 failed**。前端与扩展 `node --test` 同一轮 **747 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
+**测试基线**（2026-12-19 实测，`PYTHONUTF8=1 PYTHONPATH=src python -m pytest tests/ -q` 全量）：**1588 passed / 7 skipped / 0 failed**。前端与扩展 `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` 同一轮 **750 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
 
 CI 六阶段（`.github/workflows/ci.yml`）：
 
