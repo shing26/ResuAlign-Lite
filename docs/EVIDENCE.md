@@ -176,10 +176,65 @@ for i in range(5):
 
 ## 复现总入口
 
-## app 自用闭环（ADR-0059，2026-11-21 跑批复核）
+## app 自用闭环（ADR-0059）
+
+### 2026-12-08 隔离实例跑批：P0 通过（3/3）
+
+装置：隔离目录 `D:\ResuAlign-Lite\.scratch\p0-2026-12-08` + 隔离实例
+`127.0.0.1:8003`（personal mode，`RESUALIGN_RESUME_RANKING=0`，独立 data/logs）；
+模型 `deepseek-v4-flash`，prompt `engine:diag:v3;profiler:v2;gap:v4;tailor:v5;eval:v3`；
+冻结主简历 sha256 `A0DFDA2AFA6249AB965F317B0D73CE15F58B0C65230C1F8351EAA717F0E0747F`。
+**P0 已于 2026-12-08 隔离实例跑批通过（3/3）**：2026-12-07/08 #168 记录 P0 PASS，
+owner 2026-12-18 承认并回写口径；#159 是否关闭由 owner 另拍。
+
+| 读数 | 口径 | 复现命令 | 判据 | 达标否 |
+| --- | --- | --- | --- | --- |
+| 采纳+定稿 3/3 | 3 份真实投递 JD 各 ≥1 采纳且 `final_draft_version ≥ 1`（定稿版本 v2 / v1 / v1） | 见下方只读核对命令与 `evidence/2026-12-08-report.md` | 3/3 | ✅ |
+| 导出 3/3 | 3 份均导出 PDF 并落盘，sha256 见下表 | `Get-FileHash -Algorithm SHA256`（见下） | 3/3（≥2 即过线） | ✅ |
+| 投递记录 3/3 | 3 份均 `status=applied` 且 `applied_at` 非空（腾讯实际投递日 2026-09-19，补录于 2026-12-08；另两份 2026-12-08） | 见下方只读核对命令与 `evidence/runs.csv` | 3/3（≥2 即过线） | ✅ |
+
+| # | 公司 · 岗位 | job_id | 实际投递日 | usable / invalid | 终态 | 定稿 | 导出文件 | 投递记录日期 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 腾讯 · 后台开发 | `0202402e86d0447581129b3a65036c4b` | 2026-09-19（补录 2026-12-08） | 2 / 0 | succeeded | v2 | `后台开发.pdf` | 2026-09-19 |
+| 2 | 深圳精益云 · AI开发实习生 | `3e2e94bd12894105b32029eb5f927853` | 2026-12-08 | 2 / 0 | succeeded | v1 | `AI开发实习生.pdf` | 2026-12-08 |
+| 3 | 道旅（Dida） · 后端开发工程师 | `ca9db5da41e84014b134f82e5b84b7ad` | 2026-12-08 | 2 / 1 | succeeded | v1 | `后端开发工程师.pdf` | 2026-12-08 |
+
+环境事件（1 次 `env_blocked`，重跑 1 次）：2026-12-08 02:45 首次对齐被 422
+「余额不足」拒绝（上游 402；首份在排队阶段即被拒，0 次模型调用），按 runbook §4
+记 `env_blocked`，不计入产品结论；02:46 节点测试 `ok=false / status=http_402`。
+作者充值后于 02:54 重跑 1 次（§5 允许 ≤2 次），3 份均 succeeded。总环境阻塞 1 次、
+有效运行 3 次。
+
+`scripts/p0_evidence.py --check-only` 引用输出（`mode=ro`，不写库、不联网、不调 LLM）：
+`jobs: 3 | succeeded: 3 | failed: 0`；`usable>=1: 3`；`final_draft saved: 3`；
+`applied: 3`。`evidence/runs.csv` 是脚本采集的运行表（人工列留空；人工采纳/导出/
+投递结果见 `evidence/2026-12-08-report.md` 与 `evidence/evidence-index.md`）。
+
+| 证据文件（隔离目录内） | 类型 | 字节数 | SHA-256 |
+| --- | --- | ---: | --- |
+| `AI开发实习生.pdf` | export-pdf | 343744 | `a651610e03314e71db23a250e4690f54818013cb3c76d5fe2134c7da2983b5b6` |
+| `后台开发.pdf` | export-pdf | 342622 | `678421cd44e2707519e68fdef749df9eadcf7cb5b67147c0c4d35dd488520e9e` |
+| `后端开发工程师.pdf` | export-pdf | 346224 | `59262ea35aa6eaf4c3e8def9feb664ea0941715cc726d2957c34aacbba66e021` |
+| `evidence/runs.csv` | evidence-table | — | `74f3e0fd79f5ebe47b1b272df9d2e857388987e24b47abb11269ab0d7ab6806e` |
+
+三份 PDF 的 SHA-256 取自 `evidence/evidence-index.md`；`runs.csv` 为 CLI
+`sha256sum` 实测值。隔离目录为本地证据（不入库）；入库报告：
+`docs/reports/app-self-use-2026-12-08.md`。
+
+只读复现（不写库、不启动服务、不调用 LLM；隔离目录为本地路径）：
+
+```powershell
+python scripts\p0_evidence.py --db D:\ResuAlign-Lite\.scratch\p0-2026-12-08\data\jobs.db --tenant local --check-only
+Get-FileHash -Algorithm SHA256 D:\ResuAlign-Lite\.scratch\p0-2026-12-08\AI开发实习生.pdf, D:\ResuAlign-Lite\.scratch\p0-2026-12-08\后台开发.pdf, D:\ResuAlign-Lite\.scratch\p0-2026-12-08\后端开发工程师.pdf, D:\ResuAlign-Lite\.scratch\p0-2026-12-08\evidence\runs.csv
+```
+
+### 2026-11-21 跑批复核（历史记录，已由 2026-12-08 通过结果取代）
+
+> 本节保留 2026-11-21 / 2026-11-25 的历史复核记录，不作为当前通过依据；历史
+> provisional 3×3 与未投递 JD 不冒充通过。
 
 装置：`nvidia/nemotron-3-ultra-550b-a55b`（探活 3.1s）+ 服务 `127.0.0.1:8000`。
-**判据只看作者真实投递过的 JD**；2026-11-25 复核后正式样本为 **1/3**。
+**判据只看作者真实投递过的 JD**；2026-11-25 复核后正式样本为 **1/3**（历史值）。
 
 | 读数 | 口径 | 判据 | 计入 P0 |
 | --- | --- | --- | --- |
