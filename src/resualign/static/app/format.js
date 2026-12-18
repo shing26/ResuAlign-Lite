@@ -4785,13 +4785,38 @@ export function funnelHtml(funnel) {
   const counts = (funnel && funnel.counts) || {};
   const rates = (funnel && funnel.rates) || {};
   const rows = Array.isArray(funnel && funnel.applications) ? funnel.applications : [];
-  const steps = [
+  const hasCount = function (key) {
+    return Object.prototype.hasOwnProperty.call(counts, key);
+  };
+  /* B29-B (#161-A)：过程可见性小切片——仅当后端返回扩展键时渲染，
+   * 旧 payload（5 步 badge + 4 率）保持逐字不变。 */
+  const reasonSpecs = [
+    ["reason_no_safe_rewrite", "无安全改写"],
+    ["reason_model_failed", "模型失败"],
+    ["reason_no_gap", "无缺口"],
+  ];
+  const presentReasons = reasonSpecs.filter(function (spec) {
+    return hasCount(spec[0]);
+  });
+  const zeroOutputTotal = presentReasons.reduce(function (sum, spec) {
+    return sum + (Number(counts[spec[0]]) || 0);
+  }, 0);
+  const stepPairs = [
     ["岗位", counts.jobs || 0],
     ["已对齐", counts.aligned || 0],
     ["有可用建议", counts.usable || 0],
+  ];
+  if (presentReasons.length) {
+    stepPairs.push(["零产出", zeroOutputTotal]);
+  }
+  stepPairs.push(
     ["已保存定稿", counts.drafts || 0],
     ["已记录投递", counts.applications || 0],
-  ].map(function (pair) {
+  );
+  if (hasCount("started")) {
+    stepPairs.push(["已开始", Number(counts.started) || 0]);
+  }
+  const steps = stepPairs.map(function (pair) {
     return '<span class="badge pill-neutral">' + esc(pair[0]) + " " + pair[1] + "</span>";
   }).join(" ");
   const rateBits = [
@@ -4802,6 +4827,14 @@ export function funnelHtml(funnel) {
   ].map(function (pair) {
     return '<span class="small muted">' + esc(pair[0]) + " " + esc(pair[1]) + "</span>";
   }).join(" · ");
+  const reasonBits = presentReasons.map(function (spec) {
+    return '<span class="small muted">' + esc(spec[1]) + " "
+      + (Number(counts[spec[0]]) || 0) + "</span>";
+  }).join(" · ");
+  const reasonRow = presentReasons.length
+    ? '<div class="row" data-funnel-reasons><span class="small muted">零产出原因</span> '
+      + reasonBits + "</div>"
+    : "";
   const body = rows.length
     ? '<table class="data-table"><thead><tr><th>岗位</th><th>投递</th><th>渠道</th>'
       + "<th>版本</th><th>采纳</th><th>结果</th><th></th></tr></thead><tbody>"
@@ -4831,6 +4864,7 @@ export function funnelHtml(funnel) {
   return '<div class="panel-head"><div><h2>投递漏斗</h2><p>'
     + esc((funnel && funnel.note) || "") + "</p></div></div>"
     + '<div class="panel-body"><div class="row">' + steps + "</div>"
+    + reasonRow
     + '<div class="row">' + rateBits + "</div>" + body + "</div>";
 }
 

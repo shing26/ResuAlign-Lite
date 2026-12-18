@@ -4,9 +4,9 @@
 
 # ResuAlign
 
-**隐私优先 · 防幻觉受控的本地求职工程化工作台**
+**隐私优先 · 真实性检查守底的本地求职工程化工作台**
 
-*Local-First Career Workbench with a Fail-Closed Resume Tailoring Gate*
+*Local-First Career Workbench with a Grounded Resume Tailoring Check*
 
 > GitHub 仓库沿用历史名 `ResuAlign-Lite`；`Lite` 不再代表轻量版（1525 passed / 7 skipped / 70 ADR / 完整工作台）。
 
@@ -20,9 +20,13 @@
 
 ## 30 秒看懂
 
-| 本地优先 | 事实受控 | 闭环可复盘 |
+**任务闭环**：输入岗位/简历 → 分析差距 → 逐条带依据原文的改写建议 → 人采纳/定稿 → 导出/记录投递 → 复盘。每一步的结果都留在本机，下一次分析与改写直接复用。
+
+| 本地优先 | 依据原文 | 闭环可复盘 |
 |:--|:--|:--|
-| 简历、岗位、投递记录与 LLM 报文都落在本机 SQLite；除你配置的模型端点外，没有第三方服务参与数据流。 | 每条改写都必须带 provenance；`gate.py` 逐条检查，找不到原文依据的建议会被拦下并标记「建议复核」。 | 岗位库 → 工作台对齐 → 记录投递 → 每周复盘；KPI 与技能缺口来自真实 JD 聚合，不靠样例数据撑门面。 |
+| 简历、岗位、投递记录与 LLM 报文都落在本机 SQLite；除你配置的模型端点外，没有第三方服务参与数据流。 | 每条改写建议都必须写出依据原文；真实性检查逐条核对，找不到原文依据的建议会被拦下并标记「建议复核」，不会静默混进定稿。 | 岗位库 → 工作台对齐 → 记录投递 → 每周复盘；KPI 与技能缺口来自真实 JD 聚合，不靠样例数据撑门面。 |
+
+**工程机制（开发者向）**：每条改写都带 provenance；`gate.py` 逐条检查，找不到原文依据的建议会被拦下并标记「建议复核」，整体 fail-closed。模型只负责提议，事实校验、排序与交付都是确定性的。
 
 > **一句话**：把简历对齐当成工程问题——模型只负责提议，事实校验、排序与交付都是确定性的。
 
@@ -50,9 +54,9 @@
 - **通用大模型「润色」简历时随手捏造经历**：数字、公司、技术栈都可能凭空出现。
 - **多渠道投递的版本越攒越乱**：改过哪版、投给谁、结果如何，全靠记忆。
 
-ResuAlign 把这三件事分别落到工程机制上：结构化 JD 画像 + 缺口报告、带 provenance 的逐条改写 + fail-closed 门禁、岗位库与定稿版本历史 + 投递复盘。核心主张只有一条——**模型只能改写、重排、强调简历里已有的事实**。过不了门禁的改写会被拦截并标记「建议复核」，永远不会静默混进定稿。
+ResuAlign 把这三件事按同一条任务闭环接起来：输入岗位与简历 → 分析差距 → 逐条带依据原文的改写建议 → 人采纳并定稿 → 导出/记录投递 → 复盘。核心主张只有一条——**模型只能改写、重排、强调简历里已有的事实**。真实性检查拦下的改写会标记「建议复核」，永远不会静默混进定稿。
 
-门禁规则也不是本仓自说自话：`src/resualign/gate.py` 是 skill 仓 [true-tailor](https://github.com/shing26/truetailor) 的字节级 vendor 副本（同一套规则同时跑在 Claude Code / Codex 里），双方用哈希清单和双向对拍测试锁定——想改规则，必须上游优先。
+工程实现上，结构化 JD 画像 + 缺口报告、带 provenance 的逐条改写 + fail-closed 门禁、岗位库与定稿版本历史 + 投递复盘共同支撑这条闭环。门禁规则也不是本仓自说自话：`src/resualign/gate.py` 是 skill 仓 [true-tailor](https://github.com/shing26/truetailor) 的字节级 vendor 副本（同一套规则同时跑在 Claude Code / Codex 里），双方用哈希清单和双向对拍测试锁定——想改规则，必须上游优先。
 
 > **只想先试 30 秒版？** skill 仓 [true-tailor](https://github.com/shing26/truetailor)
 > 是同一套门禁的零安装形态：一个 `SKILL.md` + 一个 stdlib 门禁脚本，直接跑在
@@ -71,12 +75,14 @@ ResuAlign 把这三件事分别落到工程机制上：结构化 JD 画像 + 缺
 
 ## 核心能力
 
+按任务闭环顺序：输入岗位/简历 → 分析差距 → 逐条带依据原文的改写建议 → 人采纳/定稿 → 导出/记录投递 → 复盘。
+
 | 模块 | 做什么 | 实现要点 |
 |:--|:--|:--|
-| **防幻觉门禁** | 每条改写必须能映射回原文 | `gate.py`：provenance 解析 → 内容检查 → noop 过滤，fail-closed；纯 stdlib、无网络；与 true-tailor skill 字节级锁定 |
-| **JD 画像与差距分析** | 结构化岗位画像 + 差距度量 | `jd_profiler`（画像）与 `gap_analyzer`（深度缺口报告）走 LLM；Ctrl+K 走零 LLM 的 `/api/quick-eval`——`local_fallback` 规则抽取 + `match_scorer` 秒出匹配分与缺口 top3，不建岗位 |
+| **岗位输入与差距分析** | 输入岗位与主简历，结构化 JD 要求并分析差距 | `jd_profiler`（画像）与 `gap_analyzer`（深度缺口报告）走 LLM；Ctrl+K 走零 LLM 的 `/api/quick-eval`——`local_fallback` 规则抽取 + `match_scorer` 秒出匹配分与缺口 top3，不建岗位 |
+| **逐条改写建议与真实性检查** | 每条改写建议必须写出依据原文，真实性检查拦截无依据内容 | `gate.py`：provenance 解析 → 内容检查 → noop 过滤，fail-closed；纯 stdlib、无网络；与 true-tailor skill 字节级锁定 |
+| **单岗位工作台** | 对照编辑 + A4 预览双视图；审阅改写建议、采纳并保存定稿 | 建议卡带「依据原文」徽标与置信度；SSE 流式推进并透出 LLM 失败码；采纳 / 跳过 / 单条润色 / 手工编辑；导出 md / json / pdf |
 | **分角色模型路由** | 五个角色分工调度 LLM | `role_router.py`：diagnose / profiler / gap_analyzer / editor / evaluator 各有超时与 token 预算；多活节点故障转移、连续失败熔断、进程内冷却 |
-| **单岗位工作台** | 对照编辑 + A4 预览双视图 | 建议卡带 provenance 徽标与置信度；SSE 流式推进并透出 LLM 失败码；采纳 / 跳过 / 单条润色 / 手工编辑；导出 md / json / pdf |
 | **统一求职工作台** | 列表 / 看板双视图 + 批量导入/预分析（ADR-0069） | 职位大厅与投递看板合并为单一 `#/jobs`：列表与看板共享筛选、视图记忆与详情深链，详情后退不重拉；六态状态机：未投递 / 已投递 / 面试中 / 已拿Offer / 放弃 / 拒信；CSV 与 JD 正文目录批量导入，去重预检在分类之前（重复行 0 次 LLM 调用）；列表摘要投影 `GET /api/jobs?view=full\|summary`（ADR-0070）跳过 prematch、只回 `jd_excerpt`（≤500 字）与 audience / has_jd_profile / profile_skills |
 | **驾驶舱与复盘** | KPI、技能缺口、有效性对比 | 技能缺口排行来自真实岗位 JD 聚合；对齐 vs 未对齐简历的过筛率对比（样本不足只报计数，不给误导性比率） |
 | **网申回填扩展** | Chrome MV3 逐字段填充 | 读取本地结构化档案填网申表单，React/Vue 受控表单兼容，数据全程不出本机 |

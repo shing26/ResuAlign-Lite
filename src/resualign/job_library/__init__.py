@@ -2569,7 +2569,18 @@ class JobLibraryStore(_SqliteStore):
         return self._application_row(row) if row is not None else None
 
     def application_funnel_counts(self, tenant_id: str) -> dict[str, int]:
-        """ADR-0067/C: one-query funnel counters (jobs -> drafts -> 投递)."""
+        """ADR-0067/C: one-query funnel counters (jobs -> drafts -> 投递).
+
+        B29-B (#161-A) only appends visibility counters; the original seven
+        keys keep their exact semantics and values:
+        - ``started``: aggregated ``alignment_metrics.runs`` — the only
+          persisted alignment-run fact in this store. Each persisted run
+          (including tailor-degraded ones) bumps ``runs`` by 1; there is no
+          separate "queued/started" event table, so this is a runs aggregate.
+        - ``reason_no_safe_rewrite`` / ``reason_model_failed`` /
+          ``reason_no_gap``: counts over the persisted
+          ``library_jobs.alignment_reason`` terminal classification.
+        """
         with self._lock:
             self._ensure_initialized()
             with self._connect() as conn:
@@ -2599,6 +2610,25 @@ class JobLibraryStore(_SqliteStore):
                 applications = count(
                     "SELECT COUNT(*) FROM job_applications WHERE tenant_id = ?"
                 )
+                started = count(
+                    "SELECT COALESCE(SUM(runs), 0) FROM alignment_metrics"
+                    " WHERE tenant_id = ?"
+                )
+                reason_no_safe_rewrite = count(
+                    "SELECT COUNT(*) FROM library_jobs"
+                    " WHERE tenant_id = ?"
+                    " AND alignment_reason = 'no_safe_rewrite'"
+                )
+                reason_model_failed = count(
+                    "SELECT COUNT(*) FROM library_jobs"
+                    " WHERE tenant_id = ?"
+                    " AND alignment_reason = 'model_failed'"
+                )
+                reason_no_gap = count(
+                    "SELECT COUNT(*) FROM library_jobs"
+                    " WHERE tenant_id = ?"
+                    " AND alignment_reason = 'no_gap'"
+                )
         return {
             "jobs": jobs,
             "aligned": aligned,
@@ -2607,6 +2637,10 @@ class JobLibraryStore(_SqliteStore):
             "versions": versions,
             "accepted_diffs": accepted,
             "applications": applications,
+            "started": started,
+            "reason_no_safe_rewrite": reason_no_safe_rewrite,
+            "reason_model_failed": reason_model_failed,
+            "reason_no_gap": reason_no_gap,
         }
 
     def list_job_applications(self, tenant_id: str) -> list[dict[str, Any]]:
