@@ -37,6 +37,12 @@ import {
   vocabularyList,
 } from "./events.js";
 import { initTheme, toggleTheme } from "./theme.js";
+import {
+  balanceTierHtml,
+  deliveryGuardHtml,
+  settingsAuthCardHtml,
+  settingsGuardrailHtml,
+} from "./graft.js";
 import { renderDashboard } from "./dashboard-view.js";
 import { renderReviewView } from "./review-view.js";
 import {
@@ -989,6 +995,9 @@ async function renderSettingsView(app) {
         state.llmNodes,
         (state.roleBindings && state.roleBindings.bindings) || {},
       )}
+      ${settingsGuardrailHtml()}
+      ${balanceTierHtml(state.settingsStatus)}
+      ${settingsAuthCardHtml({ status: state.settingsStatus._degraded ? 401 : null, authenticated: Boolean(state.token) })}
       <section class="panel local-ingest-panel" data-local-ingest-panel>
         <div class="panel-head">
           <div>
@@ -1057,6 +1066,7 @@ async function renderSettingsView(app) {
         </div>
       </div>
       ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
+      ${settingsMode === "expert" ? "" : `${balanceTierHtml(state.settingsStatus)}${settingsAuthCardHtml({ status: state.settingsStatus._degraded ? 401 : null, authenticated: Boolean(state.token) })}${settingsGuardrailHtml()}`}
       ${settingsMode === "expert" ? "" : settingsMoreListHtml(settingsLoadFailed)}
     </div>`;
 
@@ -2157,6 +2167,22 @@ const actions = {
       "记录投递 · " + (job.title || "该岗位"),
       recordApplicationFormHtml(job),
     );
+  },
+  "graft-job-detail": async (button) => {
+    const jobId = button.dataset.id;
+    if (!jobId) return;
+    let job = (state.jobs || []).find((item) => item && item.job_id === jobId);
+    try {
+      job = job || await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const snapshots = await api(`/api/jobs/${encodeURIComponent(jobId)}/snapshots`);
+      showModal(
+        `快捷卡片 · ${job.title || "岗位"}`,
+        deliveryGuardHtml(job, { snapshots, jobId })
+        + jobTimelineFormHtml(job, Array.isArray(snapshots) ? snapshots : []),
+      );
+    } catch (error) {
+      toast(error.message || "岗位详情加载失败", "error");
+    }
   },
   "application-outcome": async (button) => {
     const jobId = button.dataset.id;

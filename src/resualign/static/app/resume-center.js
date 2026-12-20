@@ -25,6 +25,7 @@ import {
   versionTimelineHtml,
 } from "./format.js";
 import { icon } from "./icons.js";
+import { versionLibraryHtml } from "./graft.js";
 
 /* ------------------------------------------------------------------ */
 /* ATS 诊断快照提取                                                     */
@@ -126,6 +127,7 @@ async function renderResumeListView(app) {
         <input type="file" id="resume-upload-input" accept=".pdf,.docx,.txt" hidden>
       </div>
     </div>
+    ${versionLibraryHtml(state.resumes)}
     <div id="resume-list" class="card-list motion-stagger">${hasResumes ? cards : `
       <div class="panel panel-card empty-state">
         <div class="big">还没有主简历</div>

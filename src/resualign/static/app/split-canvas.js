@@ -13,6 +13,7 @@ import {
   toast,
 } from "./events.js";
 import { icon } from "./icons.js";
+import { blockedGateHtml, deliveryGuardHtml, jdCoverageHtml } from "./graft.js";
 import {
   PROVENANCE_LABELS,
   alignProgressPercent,
@@ -201,6 +202,29 @@ function workbenchAlignmentNoticeBanner(alignment) {
   );
 }
 
+
+const deliverySnapshotCache = new Map();
+
+/* The workbench job payload carries no snapshot list; hydrate the delivery
+ * guard once a real application exists so its snapshot pill reflects fact. */
+async function hydrateDeliveryGuard(app, job, jobId) {
+  if (!jobId || !job.applied_at) return;
+  const mount = app.querySelector("[data-graft-delivery-guard-mount]");
+  if (!mount) return;
+  const key = `${jobId}:${job.final_draft_version || 0}:${job.applied_at}`;
+  try {
+    let snapshots = deliverySnapshotCache.get(key);
+    if (!snapshots) {
+      const rows = await api(`/api/jobs/${encodeURIComponent(jobId)}/snapshots`);
+      snapshots = Array.isArray(rows) ? rows : [];
+      deliverySnapshotCache.set(key, snapshots);
+    }
+    if (!mount.isConnected) return;
+    mount.innerHTML = deliveryGuardHtml(job, { snapshots, jobId });
+  } catch {
+    /* Keep the static guard pills when snapshots cannot be fetched. */
+  }
+}
 
 export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
   /* A workspace render started before a route change may resolve after the
@@ -408,6 +432,8 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
       </div>
       ${workbenchAlignmentErrorBanner(alignment)}
       ${workbenchNoSafeRewriteBanner(alignment, gap)}
+      <div class="graft-workbench-strip"><div class="graft-workbench-strip__col">${jdCoverageHtml(session)}</div><div class="graft-workbench-strip__col">${blockedGateHtml(session)}</div></div>
+      <div data-graft-delivery-guard-mount>${deliveryGuardHtml(job, { jobId })}</div>
       <div data-wb-node-picker></div>
       ${workbenchAlignmentNoticeBanner(alignment)}
       ${workbenchGuideHtml(job, hasGuideDraft)}
@@ -560,6 +586,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
     });
   }
   renderCanvasExtras();
+  hydrateDeliveryGuard(app, job, jobId);
   /* Sprint 2 T2: 每次画布重绘都同步 Live Sheet（SSE job.result / poll 终态 /
    * 采纳后整画布刷新都会走到这里）。增量 patch 只发生在已填充的 live pane
    * 上（见 syncLiveSheetDraft）；全新画布的 body 为空，这里做整栏填充。 */
