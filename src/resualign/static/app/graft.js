@@ -4,7 +4,7 @@
  * existing views already fetched and deliberately touches no backend,
  * data model, fact guard, or persisted demo data.
  */
-import { esc } from "./format.js";
+import { canonicalJobStatus, esc } from "./format.js";
 
 const LONG_OPEN_DAYS = 30;
 
@@ -59,8 +59,11 @@ export function jdCoverageRows(session) {
     ...safeList(report.supported_keywords),
   ];
   const misaligned = safeList(report.misaligned_emphasis);
-  const covered = new Set(
-    [...supported, ...strengths, ...required, ...nice]
+  /* Coverage ✓ is evidence-based only: a JD requirement merely appearing in
+   * required/nice lists is not evidence the resume supports it. Only
+   * supported_keywords / strength_matches can turn an item into ✓ covered. */
+  const evidence = new Set(
+    [...supported, ...strengths]
       .map((item) => text(item && item.keyword ? item.keyword : item).toLowerCase())
       .filter(Boolean),
   );
@@ -75,11 +78,11 @@ export function jdCoverageRows(session) {
     const key = text(label).toLowerCase();
     if (!key || seen.has(key)) return;
     seen.add(key);
-    const coveredItem = covered.has(key) && !gaps.has(key);
+    const coveredItem = evidence.has(key) && !gaps.has(key);
     items.push({
       label: text(label),
       value: text(value),
-      state: coveredItem || (!gaps.has(key) && value) ? "covered" : "gap",
+      state: coveredItem ? "covered" : "gap",
     });
   };
   required.forEach((item) => add(item, "JD 必备技能"));
@@ -152,7 +155,11 @@ export function blockedGateHtml(session) {
 
 export function deliveryGuardHtml(job = {}, options = {}) {
   const source = job && typeof job === "object" ? job : {};
-  const status = text(source.status).toLowerCase();
+  /* API payloads carry Chinese status labels (已拿Offer/拒信/放弃/已投递);
+   * canonicalize both Chinese and English aliases before the terminal test. */
+  const status = canonicalJobStatus(
+    text(source.status_canonical) || text(source.status),
+  ).toLowerCase();
   const applied = status === "applied" || Boolean(source.applied_at);
   const snapshots = safeList(options.snapshots);
   const hasDraft = Boolean(text(source.final_draft));
@@ -202,7 +209,9 @@ export function todayAppliedHtml(jobs, now = new Date()) {
 
 export function isLongOpen(job, now = new Date(), days = LONG_OPEN_DAYS) {
   const source = job && typeof job === "object" ? job : {};
-  const status = text(source.status).toLowerCase();
+  const status = canonicalJobStatus(
+    text(source.status_canonical) || text(source.status),
+  ).toLowerCase();
   if (status === "applied" || source.applied_at) return false;
   const openedAt = timestamp(source.created_at) || timestamp(source.updated_at);
   if (openedAt == null) return false;
@@ -263,11 +272,17 @@ function versionRules(version, max = 3) {
 }
 
 function matchResume(resumes, version) {
-  const normalized = version.name.toLowerCase();
-  return safeList(resumes).find((resume) =>
-    text(resume && resume.title).toLowerCase().includes(normalized.split("版")[0])
-    || text(resume && resume.title).toLowerCase().includes(version.key)
-  ) || null;
+  const name = text(version && version.name).toLowerCase();
+  const stem = name.replace(/\s*版$/, "").trim();
+  const key = text(version && version.key).toLowerCase();
+  return safeList(resumes).find((resume) => {
+    const title = text(resume && resume.title).toLowerCase();
+    if (!title) return false;
+    if (title === name || (stem && title.startsWith(stem))) return true;
+    /* Key is only an exact title fallback; substring key matching would let
+     * "ai" match unrelated titles such as "Main …". */
+    return Boolean(key && title === key);
+  }) || null;
 }
 
 export function versionLibraryHtml(resumes = []) {
@@ -337,14 +352,31 @@ export function balanceTierHtml(status = {}) {
 export function settingsAuthCardHtml(auth = {}) {
   const data = auth && typeof auth === "object" ? auth : {};
   const authenticated = Boolean(data.authenticated);
-  const unavailable = data.status === 401;
-  const stateLabel = unavailable ? "401 未授权" : authenticated ? "已认证" : "本地个人模式";
+  const unavailable = Number(data.status) === 401;
+  const degraded = Boolean(data.degraded || data._degraded);
+  const stateLabel = unavailable
+    ? "401 未授权"
+    : degraded
+      ? "状态加载失败"
+      : authenticated ? "已认证" : "本地个人模式";
+  const badgeClass = unavailable
+    ? "badge-red"
+    : degraded
+      ? "badge-amber"
+      : authenticated ? "badge-green" : "badge-gray";
+  const detail = unavailable
+    ? "请登录后重试；本页不会用全 0 数据冒充加载成功。"
+    : degraded
+      ? "状态加载失败；若为认证部署请重新登录。"
+      : authenticated
+        ? "当前会话已认证。"
+        : "当前部署允许匿名使用；无需登录。";
   return `<section class="panel graft-auth" data-graft-auth-card aria-label="401 状态卡">
     <div class="panel-head">
       <div><h3>401 状态卡</h3><p>认证模式与本地个人模式分别显示，不把未登录伪装成空数据。</p></div>
-      <span class="badge ${unavailable || !authenticated ? "badge-red" : "badge-green"}">${esc(stateLabel)}</span>
+      <span class="badge ${badgeClass}">${esc(stateLabel)}</span>
     </div>
-    <p class="small muted">${unavailable ? "请登录后重试；本页不会用全 0 数据冒充加载成功。" : authenticated ? "当前会话已认证。" : "当前部署允许匿名使用；无需登录。"}</p>
+    <p class="small muted">${detail}</p>
   </section>`;
 }
 

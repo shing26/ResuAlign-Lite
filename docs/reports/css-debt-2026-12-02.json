@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-12-02T06:05:04.537Z",
+  "generatedAt": "2026-12-20T19:26:17.646Z",
   "files": {
-    "stylesCssBytes": 347682,
-    "stylesCssGzipBytes": 71095,
-    "appJsFiles": 17
+    "stylesCssBytes": 354480,
+    "stylesCssGzipBytes": 71976,
+    "appJsFiles": 18
   },
   "css": {
-    "ruleBlocks": 2110,
-    "atRuleBlocks": 168,
-    "selectorCount": 1625,
+    "ruleBlocks": 2154,
+    "atRuleBlocks": 173,
+    "selectorCount": 1664,
     "duplicateSelectorCount": 146,
     "duplicateSelectorGroups": 120,
     "duplicateSelectorsTop20": [
@@ -100,22 +100,26 @@
     "breakpoints": [
       [
         "(max-width: 640px)",
-        31
+        32
       ],
       [
         "(max-width: 900px)",
-        24
+        25
       ],
       [
         "print",
         4
       ],
       [
+        "(max-width: 1200px)",
+        3
+      ],
+      [
         "(hover: none), (pointer: coarse)",
         2
       ],
       [
-        "(max-width: 1200px)",
+        "(max-width: 1400px)",
         2
       ],
       [
@@ -124,10 +128,6 @@
       ],
       [
         "(max-width: 1100px)",
-        1
-      ],
-      [
-        "(max-width: 1400px)",
         1
       ],
       [

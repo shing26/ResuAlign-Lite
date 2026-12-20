@@ -214,3 +214,81 @@ test("graft CSS uses only canonical tokens and no literals", () => {
   const graftBlock = css.slice(css.lastIndexOf("RA-GRAFT-1: additive"));
   assert.doesNotMatch(graftBlock, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|font-size:\s*\d/);
 });
+
+/* --- verification regressions --- */
+
+test("deliveryGuardHtml canonicalizes Chinese API statuses for terminal chip", () => {
+  for (const status of ["已拿Offer", "拒信", "放弃"]) {
+    const body = bodyFrom(deliveryGuardHtml({
+      job_id: "j1",
+      status,
+      applied_at: "2026-12-21",
+    }));
+    assert.match(body.textContent, /已有终态记录/, status);
+    assert.doesNotMatch(body.textContent, /可确认后续终态/, status);
+  }
+  const applied = bodyFrom(deliveryGuardHtml({
+    job_id: "j2",
+    status: "已投递",
+    applied_at: "2026-12-21",
+  }));
+  assert.match(applied.textContent, /可确认后续终态/);
+  const fromCanonical = bodyFrom(deliveryGuardHtml({
+    job_id: "j3",
+    status: "已拿Offer",
+    status_canonical: "offer",
+  }));
+  assert.match(fromCanonical.textContent, /已有终态记录/);
+});
+
+test("isLongOpen skips Chinese applied jobs but keeps old drafts flagged", () => {
+  const now = new Date("2026-12-21T12:00:00");
+  const old = (now.getTime() - 45 * 86400000) / 1000;
+  assert.equal(isLongOpen({ status: "已投递", created_at: old }, now), false);
+  assert.equal(isLongOpen({ status: "已投递", created_at: old, status_canonical: "applied" }, now), false);
+  assert.equal(isLongOpen({ status: "未投递", created_at: old }, now), true);
+});
+
+test("jdCoverageRows marks evidence-less requirements as gap, not covered", () => {
+  const rows = jdCoverageRows({
+    jd: { status: "ready", profile: {
+      required_skills: ["Python", "Go"],
+      nice_to_have_skills: ["Rust"],
+    } },
+    gap: { gap_report: { supported_keywords: ["Python"], strength_matches: [] } },
+  });
+  assert.deepEqual(
+    rows.items.map((item) => [item.label, item.state]),
+    [["Python", "covered"], ["Go", "gap"], ["Rust", "gap"]],
+  );
+  const body = bodyFrom(jdCoverageHtml({
+    jd: { status: "ready", profile: { required_skills: ["Go"] } },
+    gap: { gap_report: {} },
+  }));
+  assert.equal(body.querySelector('[data-state="gap"] .graft-coverage__mark').textContent, "△");
+  assert.doesNotMatch(body.textContent, /✓ 1 项/);
+});
+
+test("version matching does not let key 'ai' match unrelated titles", () => {
+  const body = bodyFrom(versionLibraryHtml([
+    { resume_id: "r-main", title: "Main 后端", current_version: 2, content: "- 规则一" },
+  ]));
+  const ai = body.querySelector('[data-graft-version="ai"]');
+  assert.ok(ai.classList.contains("is-skeleton"));
+  assert.equal(ai.querySelector('[data-action="open-resume-archive"]'), null);
+  assert.equal(ai.querySelectorAll(".graft-skeleton-line").length, 3);
+});
+
+test("401 card distinguishes degraded load failure and local personal mode", () => {
+  const degraded = bodyFrom(settingsAuthCardHtml({ degraded: true, authenticated: false }));
+  assert.match(degraded.textContent, /状态加载失败/);
+  assert.doesNotMatch(degraded.textContent, /401 未授权/);
+  assert.equal(degraded.querySelector(".badge-red"), null);
+  const local = bodyFrom(settingsAuthCardHtml({ authenticated: false }));
+  assert.match(local.textContent, /本地个人模式/);
+  assert.equal(local.querySelector(".badge-red"), null);
+  const unauthorized = bodyFrom(settingsAuthCardHtml({ status: 401 }));
+  assert.ok(unauthorized.querySelector(".badge-red"));
+  assert.doesNotMatch(read("main.js"), /_degraded \? 401/);
+  assert.match(read("main.js"), /settingsAuthCardHtml\(\{/);
+});
