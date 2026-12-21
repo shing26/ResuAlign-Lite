@@ -33,6 +33,7 @@ import {
   renderMarkdown,
 } from "./format.js";
 import { icon } from "./icons.js";
+import { jobQuickCardHtml, longOpenBadge } from "./graft.js";
 import {
   bindBoardDrag,
   bindRecommendedPanel,
@@ -170,14 +171,15 @@ function writeShortlist(values) {
 
 function readJobsViewMode() {
   try {
-    return localStorage.getItem(JOBS_VIEW_KEY) === "board" ? "board" : "list";
+    const stored = localStorage.getItem(JOBS_VIEW_KEY);
+    return stored === "board" || stored === "track" ? stored : "list";
   } catch {
     return "list";
   }
 }
 
 function writeJobsViewMode(mode) {
-  hall.view = mode === "board" ? "board" : "list";
+  hall.view = mode === "board" || mode === "track" ? mode : "list";
   try {
     localStorage.setItem(JOBS_VIEW_KEY, hall.view);
   } catch {
@@ -491,28 +493,67 @@ function boardSectionHtml() {
   <aside class="jh-detail jh-detail--drawer" data-jh-detail aria-label="岗位详情"></aside>`;
 }
 
+const TRACK_COLUMNS = [
+  { key: "draft", label: "待投递", statuses: ["draft"] },
+  { key: "applied", label: "已投递", statuses: ["applied"] },
+  { key: "interview", label: "面试中", statuses: ["interview"] },
+  { key: "decided", label: "已决定", statuses: ["offer", "withdrawn", "rejected"] },
+];
+
+function trackSectionHtml() {
+  return `<section class="jh-track" data-graft-track aria-label="四列投递跟踪">
+    <div class="jh-track__grid">${TRACK_COLUMNS.map((column) => `
+      <section class="jh-track__column" data-graft-track-column="${esc(column.key)}">
+        <div class="jh-track__head"><h3>${esc(column.label)}</h3><span data-graft-track-count="${esc(column.key)}">0</span></div>
+        <div class="jh-track__body" data-graft-track-body="${esc(column.key)}"></div>
+      </section>`).join("")}</div>
+  </section>
+  <aside class="jh-detail jh-detail--drawer" data-jh-detail aria-label="岗位详情"></aside>`;
+}
+
+function trackByStatus(job) {
+  const canonical = canonicalJobStatus(job && job.status);
+  const match = TRACK_COLUMNS.find((column) => column.statuses.includes(canonical));
+  return match ? match.key : "draft";
+}
+
+function paintTrack(visible) {
+  TRACK_COLUMNS.forEach((column) => {
+    const body = hall.root.querySelector(`[data-graft-track-body="${column.key}"]`);
+    const count = hall.root.querySelector(`[data-graft-track-count="${column.key}"]`);
+    if (!body) return;
+    const jobs = visible.filter((job) => trackByStatus(job) === column.key);
+    if (count) count.textContent = String(jobs.length);
+    body.innerHTML = jobs.slice(0, 12).map((job) => jobQuickCardHtml(job)).join("")
+      || '<p class="small muted">暂无岗位</p>';
+  });
+}
+
 function shellHtml() {
   const cityValues = cityOptions(hall.jobs);
   const functionValues = functionOptions(hall.jobs);
   const seniorityValues = seniorityOptions(hall.jobs);
   const statusValues = statusOptions();
   const isBoard = hall.view === "board";
+  const isTrack = hall.view === "track";
   const filtersOpen =
     !isBoard &&
+    !isTrack &&
     (typeof window === "undefined" ||
       typeof window.matchMedia !== "function" ||
       !window.matchMedia("(max-width: 900px)").matches);
-  return `<div class="view jh-view${isBoard ? " is-board" : ""}" data-jh-shell data-jh-mode="${hall.view}">
+  return `<div class="view jh-view${isBoard ? " is-board" : ""}${isTrack ? " is-track" : ""}" data-jh-shell data-jh-mode="${hall.view}">
     <header class="jh-head" data-jobs-topbar>
       <div class="jh-pagehead">
         <div class="jh-pagehead__title">
-          <h2 data-jh-page-title>${isBoard ? "投递看板" : "职位大厅"}</h2>
+          <h2 data-jh-page-title>${isBoard ? "投递看板" : isTrack ? "四列跟踪" : "职位大厅"}</h2>
           <p><span data-jh-result-count>共 0 个岗位</span> · 筛选岗位、查看匹配详情并推进投递</p>
         </div>
         <div class="jh-pagehead__actions" data-jobs-tools>
           <div class="jh-viewtoggle" role="group" aria-label="职位视图">
-            <button type="button" data-jh-view="list" aria-pressed="${!isBoard}">列表</button>
+            <button type="button" data-jh-view="list" aria-pressed="${hall.view === "list"}">列表</button>
             <button type="button" data-jh-view="board" aria-pressed="${isBoard}">看板</button>
+            <button type="button" data-jh-view="track" data-graft-track-toggle aria-pressed="${hall.view === "track"}" title="四列跟踪：待投递 / 已投递 / 面试中 / 已决定">四列跟踪</button>
           </div>
           <details class="jh-menu">
             <summary class="jh-menu__summary" aria-label="批量处理">
@@ -534,8 +575,9 @@ function shellHtml() {
             </summary>
             <div class="jh-menu__body">
               <button type="button" data-action="show-import">批量导入</button>
-              <button type="button" data-action="export-jobs-csv">导出 CSV</button>
+              <button type="button" data-action="export-jobs-csv">导出 CSV（批量）</button>
               <button type="button" data-action="export-jobs-backup">整库备份</button>
+              <button type="button" data-action="show-backup-guide">备份还原指引</button>
             </div>
           </details>
           <button class="btn btn-primary jh-add" type="button" data-action="show-add-job">
@@ -591,7 +633,7 @@ function shellHtml() {
       <div class="jh-progress__foot" data-jh-progress-foot></div>
     </section>
 
-    <div class="jh-workspace${isBoard ? " is-board" : ""}">
+    <div class="jh-workspace${isBoard ? " is-board" : isTrack ? " is-track" : ""}">
       <details class="jh-filters" ${filtersOpen ? "open" : ""} data-jh-filters>
         <summary class="jh-filters__summary">
           <span>筛选</span>
@@ -655,7 +697,7 @@ function shellHtml() {
         </form>
       </details>
 
-      ${isBoard ? boardSectionHtml() : listSectionHtml()}
+      ${hall.view === "track" ? trackSectionHtml() : isBoard ? boardSectionHtml() : listSectionHtml()}
     </div>
 
     <div data-jobs-forms-mount></div>
@@ -715,6 +757,7 @@ function jobCardHtml(job) {
               : ""
           }
           ${workStateBadge(job)}
+          ${longOpenBadge(job)}
         </div>
       </div>
       <div class="jh-job__side">
@@ -990,6 +1033,7 @@ function detailHtml(job) {
     <div class="jh-detail__badges">
       ${statusLine(job)}
       ${workStateBadge(job)}
+      ${longOpenBadge(job)}
       <span class="jh-tag jh-tag--accent">${esc(audienceLabel(audience))}</span>
       ${deadlineBadge(job)}
     </div>
@@ -1479,7 +1523,9 @@ function paintResults() {
   paintFilterCount();
   paintAudience();
   paintWorkFilter();
-  if (hall.view === "board") {
+  if (hall.view === "track") {
+    paintTrack(visible);
+  } else if (hall.view === "board") {
     paintBoard(visible);
   } else {
     paintList(visible);
@@ -1580,7 +1626,7 @@ function writeJobsHash({
 } = {}) {
   const params = new URLSearchParams();
   if (jobId) params.set("job", jobId);
-  if (view === "board") params.set("view", "board");
+  if (view === "board" || view === "track") params.set("view", view);
   if (hall.filters.work_status && hall.filters.work_status !== "all") {
     params.set("advance", hall.filters.work_status);
   }
@@ -1618,7 +1664,7 @@ function writeJobsHash({
 }
 
 async function setView(view) {
-  const next = view === "board" ? "board" : "list";
+  const next = view === "board" || view === "track" ? view : "list";
   if (next === hall.view) return;
   writeJobsViewMode(next);
   hall.listLimit = LIST_PAGE;
@@ -1660,7 +1706,12 @@ export function syncJobHallFromHash() {
   const nextLane = requestedAdvance || "all";
   const laneChanged = nextLane !== hall.filters.work_status;
   const requestedView = params.get("view");
-  if (requestedView && requestedView !== "board" && requestedView !== "list") {
+  if (
+    requestedView
+    && requestedView !== "board"
+    && requestedView !== "list"
+    && requestedView !== "track"
+  ) {
     return false;
   }
   const nextView = requestedView || hall.view;
@@ -2257,8 +2308,8 @@ export async function renderJobHall(app, options = {}) {
   }
   const requestedView = options.view || hashQuery.get("view");
   hall.view =
-    requestedView === "board"
-      ? "board"
+    requestedView === "board" || requestedView === "track"
+      ? requestedView
       : requestedView === "list"
         ? "list"
         : readJobsViewMode();

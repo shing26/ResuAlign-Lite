@@ -37,6 +37,12 @@ import {
   vocabularyList,
 } from "./events.js";
 import { initTheme, toggleTheme } from "./theme.js";
+import {
+  balanceTierHtml,
+  deliveryGuardHtml,
+  settingsAuthCardHtml,
+  settingsGuardrailHtml,
+} from "./graft.js";
 import { renderDashboard } from "./dashboard-view.js";
 import { renderReviewView } from "./review-view.js";
 import {
@@ -938,7 +944,10 @@ function settingsMoreListHtml(settingsLoadFailed) {
 async function renderSettingsView(app) {
   const [settings, status, nodes, rules, roleBindings] = await Promise.all([
     api("/api/settings").catch(() => null),
-    api("/api/settings/status").catch(() => null),
+    api("/api/settings/status").catch((error) => ({
+      _degraded: true,
+      _http_status: Number(error && error.status) || null,
+    })),
     api("/api/llm/nodes").catch(() => []),
     api("/api/automation/rules").catch(() => []),
     api("/api/settings/role-bindings").catch(() => null),
@@ -957,6 +966,11 @@ async function renderSettingsView(app) {
   state.settings = settingsLoadFailed ? {} : settings;
   state.settingsStatus =
     status && typeof status === "object" ? status : { _degraded: true };
+  const settingsAuthCard = settingsAuthCardHtml({
+    status: state.settingsStatus._http_status === 401 ? 401 : null,
+    degraded: Boolean(state.settingsStatus._degraded),
+    authenticated: Boolean(state.token),
+  });
   state.llmNodes = Array.isArray(nodes) ? nodes : [];
   state.automationRules = Array.isArray(rules) ? rules : [];
   state.roleBindings =
@@ -989,6 +1003,9 @@ async function renderSettingsView(app) {
         state.llmNodes,
         (state.roleBindings && state.roleBindings.bindings) || {},
       )}
+      ${settingsGuardrailHtml()}
+      ${balanceTierHtml(state.settingsStatus)}
+      ${settingsAuthCard}
       <section class="panel local-ingest-panel" data-local-ingest-panel>
         <div class="panel-head">
           <div>
@@ -1057,6 +1074,7 @@ async function renderSettingsView(app) {
         </div>
       </div>
       ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
+      ${settingsMode === "expert" ? "" : `${balanceTierHtml(state.settingsStatus)}${settingsAuthCard}${settingsGuardrailHtml()}`}
       ${settingsMode === "expert" ? "" : settingsMoreListHtml(settingsLoadFailed)}
     </div>`;
 
@@ -2158,6 +2176,22 @@ const actions = {
       recordApplicationFormHtml(job),
     );
   },
+  "graft-job-detail": async (button) => {
+    const jobId = button.dataset.id;
+    if (!jobId) return;
+    let job = (state.jobs || []).find((item) => item && item.job_id === jobId);
+    try {
+      job = job || await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const snapshots = await api(`/api/jobs/${encodeURIComponent(jobId)}/snapshots`);
+      showModal(
+        `快捷卡片 · ${job.title || "岗位"}`,
+        deliveryGuardHtml(job, { snapshots, jobId })
+        + jobTimelineFormHtml(job, Array.isArray(snapshots) ? snapshots : []),
+      );
+    } catch (error) {
+      toast(error.message || "岗位详情加载失败", "error");
+    }
+  },
   "application-outcome": async (button) => {
     const jobId = button.dataset.id;
     const status = button.dataset.status;
@@ -2506,8 +2540,11 @@ const actions = {
     let next;
     try {
       next = await api("/api/settings/status");
-    } catch {
-      state.settingsStatus = { _degraded: true };
+    } catch (error) {
+      state.settingsStatus = {
+        _degraded: true,
+        _http_status: Number(error && error.status) || null,
+      };
       updateSettingsBento($("#app-router-view"));
       toast("系统状态仍不可用，请稍后重试", "error");
       return;

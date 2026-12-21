@@ -1,0 +1,393 @@
+/* RA-GRAFT-1: additive sample-page increments.
+ *
+ * Every builder here is presentation-only. It consumes payloads that the
+ * existing views already fetched and deliberately touches no backend,
+ * data model, fact guard, or persisted demo data.
+ */
+import { canonicalJobStatus, esc } from "./format.js";
+
+const LONG_OPEN_DAYS = 30;
+
+function text(value) {
+  return String(value == null ? "" : value).trim();
+}
+
+function safeList(value) {
+  return Array.isArray(value) ? value.filter(Boolean) : [];
+}
+
+function dayKey(value) {
+  const raw = text(value);
+  if (!raw) return "";
+  const parsed = /^\d{4}-\d{2}-\d{2}/.test(raw)
+    ? new Date(`${raw.slice(0, 10)}T00:00:00`)
+    : new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const pad = (part) => String(part).padStart(2, "0");
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
+}
+
+function timestamp(value) {
+  const raw = text(value);
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw) > 1e11 ? Number(raw) / 1000 : Number(raw);
+    return Number.isFinite(seconds) ? seconds * 1000 : null;
+  }
+  const parsed = new Date(raw).getTime();
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Workbench                                                           */
+/* ------------------------------------------------------------------ */
+
+export function jdCoverageRows(session) {
+  const source = session && typeof session === "object" ? session : {};
+  const jd = source.jd || {};
+  const gap = source.gap || {};
+  const report = gap.gap_report || gap || {};
+  const profile = jd.profile || {};
+  const required = safeList(profile.required_skills)
+    .concat(safeList(profile.must_have_skills));
+  const nice = safeList(profile.nice_to_have_skills)
+    .concat(safeList(profile.nice_to_have));
+  const supported = safeList(report.supported_keywords);
+  const missing = safeList(report.missing_keywords);
+  const strengths = [
+    ...safeList(report.strength_matches),
+    ...safeList(report.supported_keywords),
+  ];
+  const misaligned = safeList(report.misaligned_emphasis);
+  /* Coverage ✓ is evidence-based only: a JD requirement merely appearing in
+   * required/nice lists is not evidence the resume supports it. Only
+   * supported_keywords / strength_matches can turn an item into ✓ covered. */
+  const evidence = new Set(
+    [...supported, ...strengths]
+      .map((item) => text(item && item.keyword ? item.keyword : item).toLowerCase())
+      .filter(Boolean),
+  );
+  const gaps = new Set(
+    [...missing, ...misaligned]
+      .map((item) => text(item && item.keyword ? item.keyword : item).toLowerCase())
+      .filter(Boolean),
+  );
+  const items = [];
+  const seen = new Set();
+  const add = (label, value) => {
+    const key = text(label).toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    const coveredItem = evidence.has(key) && !gaps.has(key);
+    items.push({
+      label: text(label),
+      value: text(value),
+      state: coveredItem ? "covered" : "gap",
+    });
+  };
+  required.forEach((item) => add(item, "JD 必备技能"));
+  nice.forEach((item) => add(item, "加分技能"));
+  supported.forEach((item) => add(item, "简历有依据"));
+  strengths.forEach((item) => add(item, "已有匹配"));
+  missing.forEach((item) => add(item, "缺少依据"));
+  misaligned.forEach((item) => add(item, "错位强调"));
+  return { items, status: jd.status || gap.status || "", ready: jd.status === "ready" };
+}
+
+export function jdCoverageHtml(session) {
+  const { items, status, ready } = jdCoverageRows(session);
+  const coveredCount = items.filter((item) => item.state === "covered").length;
+  const rows = items.slice(0, 12).map((item) => `
+    <li class="graft-coverage__item" data-graft-coverage-item data-state="${item.state}">
+      <span class="graft-coverage__mark" aria-hidden="true">${item.state === "covered" ? "✓" : "△"}</span>
+      <span class="graft-coverage__label">${esc(item.label)}</span>
+      <span class="small muted">${esc(item.value)}</span>
+    </li>`).join("");
+  const more = items.length > 12
+    ? `<li class="small muted">另有 ${items.length - 12} 项，详见岗位分析。</li>`
+    : "";
+  const hint = !items.length
+    ? ready
+      ? "画像已就绪，但没有可逐项核对的技能条目。"
+      : "分析完成后，这里按 JD 条目显示 ✓ 已覆盖 / △ 待补。"
+    : `✓ ${coveredCount} 项有依据 · △ ${items.length - coveredCount} 项待补`;
+  return `<section class="panel graft-coverage" data-graft-coverage aria-label="JD 覆盖核对">
+    <div class="panel-head">
+      <div><h3>JD 逐条覆盖核对</h3><p>${esc(hint)}</p></div>
+      <span class="badge ${status === "ready" ? "badge-green" : "badge-gray"}">${esc(status || "待分析")}</span>
+    </div>
+    ${rows ? `<ol class="graft-coverage__list">${rows}${more}</ol>` : ""}
+  </section>`;
+}
+
+export function blockedDiffsFromSession(session) {
+  const alignment = (session && session.alignment) || {};
+  return safeList(alignment.invalid_diffs).filter(
+    (diff) => diff && diff.is_noop !== true,
+  );
+}
+
+export function blockedGateHtml(session) {
+  const blocked = blockedDiffsFromSession(session);
+  const rows = blocked.slice(0, 6).map((diff) => {
+    const reason = text(diff.reason) || "缺少可定位的原文依据";
+    const original = text(diff.original);
+    const proposed = text(diff.proposed);
+    return `<li data-graft-blocked-item>
+      <strong>${esc(original || "新增条目")}</strong>
+      ${proposed && proposed !== original ? `<span class="small muted">建议：${esc(proposed)}</span>` : ""}
+      <span class="small" data-graft-blocked-reason>${esc(reason)}</span>
+    </li>`;
+  }).join("");
+  return `<section class="panel graft-blocked" data-graft-blocked-gate aria-label="零幻觉门禁拦截区">
+    <div class="panel-head">
+      <div>
+        <h3>零幻觉门禁拦截区</h3>
+        <p>${blocked.length
+          ? `${blocked.length} 条无来源改写已被拦截，不会进入定稿；逐条原因见下。`
+          : "当前没有无来源改写被拦截。"}</p>
+      </div>
+      <span class="badge ${blocked.length ? "badge-amber" : "badge-green"}">${blocked.length ? `${blocked.length} 条拦截` : "无拦截"}</span>
+    </div>
+    ${rows ? `<ol class="graft-blocked__list">${rows}</ol>` : ""}
+  </section>`;
+}
+
+export function deliveryGuardHtml(job = {}, options = {}) {
+  const source = job && typeof job === "object" ? job : {};
+  /* API payloads carry Chinese status labels (已拿Offer/拒信/放弃/已投递);
+   * canonicalize both Chinese and English aliases before the terminal test. */
+  const status = canonicalJobStatus(
+    text(source.status_canonical) || text(source.status),
+  ).toLowerCase();
+  const applied = status === "applied" || Boolean(source.applied_at);
+  const snapshots = safeList(options.snapshots);
+  const hasDraft = Boolean(text(source.final_draft));
+  const jobId = text(source.job_id || options.jobId);
+  const terminalConfirmation = ["offer", "withdrawn", "rejected"].includes(status)
+    ? "已有终态记录"
+    : applied
+      ? "可确认后续终态"
+      : "投递后确认终态";
+  return `<section class="panel graft-guard" data-graft-delivery-guard aria-label="投递守卫操作条">
+    <div class="panel-head">
+      <div><h3>投递守卫</h3><p>快照、终态与重复拦截只在真实投递事实成立时放行。</p></div>
+      <span class="badge ${applied ? "badge-blue" : "badge-gray"}">${applied ? "已记录投递" : "待投递"}</span>
+    </div>
+    <div class="graft-guard__bar">
+      <span class="pill ${hasDraft ? "pill-success" : "pill-neutral"}">${hasDraft ? "定稿已保存" : "尚无定稿"}</span>
+      <span class="pill ${snapshots.length ? "pill-success" : "pill-neutral"}">${snapshots.length ? `${snapshots.length} 份投递快照` : "无投递快照"}</span>
+      <span class="pill pill-neutral">${terminalConfirmation}</span>
+      <span class="pill ${applied ? "pill-warn" : "pill-neutral"}" data-graft-duplicate-guard>${applied ? "重复投递已拦截" : "重复拦截待生效"}</span>
+      ${jobId ? `<button class="btn btn-outline btn-sm" type="button" data-action="open-job-timeline" data-id="${esc(jobId)}">查看投递证据</button>` : ""}
+    </div>
+  </section>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard                                                           */
+/* ------------------------------------------------------------------ */
+
+export function todayAppliedCount(jobs, now = new Date()) {
+  const today = dayKey(now);
+  if (!today) return 0;
+  return safeList(jobs).filter((job) => dayKey(job && job.applied_at) === today).length;
+}
+
+export function todayAppliedHtml(jobs, now = new Date()) {
+  const count = todayAppliedCount(jobs, now);
+  return `<div class="metric-cell graft-today" data-graft-today-applied>
+    <div class="metric-label">今日投递</div>
+    <div class="metric-value">${count} <span>条</span></div>
+    <div class="metric-hint">按岗位投递日期统计；历史峰值口径见投递漏斗。</div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Jobs                                                                */
+/* ------------------------------------------------------------------ */
+
+export function isLongOpen(job, now = new Date(), days = LONG_OPEN_DAYS) {
+  const source = job && typeof job === "object" ? job : {};
+  const status = canonicalJobStatus(
+    text(source.status_canonical) || text(source.status),
+  ).toLowerCase();
+  if (status === "applied" || source.applied_at) return false;
+  const openedAt = timestamp(source.created_at) || timestamp(source.updated_at);
+  if (openedAt == null) return false;
+  return now.getTime() - openedAt >= days * 86400000;
+}
+
+export function longOpenBadge(job, now = new Date()) {
+  if (!isLongOpen(job, now)) return "";
+  return '<span class="badge badge-amber" data-graft-long-open title="久开岗位可能已经招满，投递前请先核实">久开 · 可能已招满</span>';
+}
+
+export function jobQuickCardHtml(job) {
+  const source = job && typeof job === "object" ? job : {};
+  const jobId = text(source.job_id);
+  const title = text(source.title) || "未命名岗位";
+  const company = text(source.company) || "未知公司";
+  const location = text(source.location) || "城市未填";
+  const score = source.match_score == null || source.match_score === ""
+    ? "—"
+    : Math.round(Number(source.match_score));
+  const scoreText = Number.isNaN(Number(score)) ? "—" : score;
+  return `<div class="graft-quick-card" data-graft-quick-card data-job-id="${esc(jobId)}">
+    <div><strong>${esc(title)}</strong><span class="small muted">${esc(company)} · ${esc(location)}</span></div>
+    <span class="badge badge-blue" title="规则/AI 匹配分，口径见岗位详情">匹配 ${esc(String(scoreText))}</span>
+    ${longOpenBadge(source)}
+    ${jobId ? `<button class="btn btn-ghost btn-sm" type="button" data-action="graft-job-detail" data-graft-quick-open data-id="${esc(jobId)}">快捷查看</button>` : ""}
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Resume center                                                       */
+/* ------------------------------------------------------------------ */
+
+export const RESUME_VERSION_LIBRARY = [
+  { key: "ai", name: "AI 应用开发版", hint: "面向 AI 应用与 Agent 工程岗位" },
+  { key: "backend", name: "后端全栈版", hint: "面向服务端与全栈工程岗位" },
+  { key: "agent", name: "Agent·RAG 版", hint: "面向检索增强与智能体岗位" },
+  { key: "java", name: "Java 版", hint: "面向 Java 服务端岗位" },
+];
+
+function versionRules(version, max = 3) {
+  const content = text(version && version.content);
+  const explicit = safeList(version && version.project_rules)
+    .map((rule) => text(rule && rule.title ? rule.title : rule))
+    .filter(Boolean);
+  if (explicit.length) return explicit.slice(0, max);
+  const rawLines = content.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const bulletLines = rawLines
+    .filter((line) => /^([-*+•]|\d+[.)、])\s+/.test(line))
+    .map((line) => line.replace(/^([-*+•]|\d+[.)、])\s+/, "").replace(/^[#*+\-\s]+/, "").trim())
+    .filter(Boolean);
+  if (bulletLines.length) return bulletLines.slice(0, max);
+  const title = text(version && version.title).toLowerCase();
+  return rawLines
+    .map((line) => line.replace(/^[#*+\-\s]+/, "").trim())
+    .filter((line) => line && line.toLowerCase() !== title && line !== "项目规则")
+    .slice(0, max);
+}
+
+function matchResume(resumes, version) {
+  const name = text(version && version.name).toLowerCase();
+  const stem = name.replace(/\s*版$/, "").trim();
+  const key = text(version && version.key).toLowerCase();
+  return safeList(resumes).find((resume) => {
+    const title = text(resume && resume.title).toLowerCase();
+    if (!title) return false;
+    if (title === name || (stem && title.startsWith(stem))) return true;
+    /* Key is only an exact title fallback; substring key matching would let
+     * "ai" match unrelated titles such as "Main …". */
+    return Boolean(key && title === key);
+  }) || null;
+}
+
+export function versionLibraryHtml(resumes = []) {
+  const cards = RESUME_VERSION_LIBRARY.map((version) => {
+    const resume = matchResume(resumes, version);
+    const rules = versionRules(resume || {});
+    const items = rules.length
+      ? rules.map((rule) => `<li>${esc(rule)}</li>`).join("")
+      : [1, 2, 3]
+          .map(() => '<li class="graft-skeleton-line" aria-hidden="true"></li>')
+          .join("");
+    const placeholder = resume ? "" : '<p class="small muted">尚未沉淀项目规则（最多 3 条）</p>';
+    const action = resume
+      ? `<button class="btn btn-outline btn-sm" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}">打开版本</button>`
+      : `<button class="btn btn-outline btn-sm" type="button" data-action="new-resume">创建此版本</button>`;
+    return `<article class="graft-version-card${resume ? "" : " is-skeleton"}" data-graft-version="${esc(version.key)}">
+      <div class="graft-version-card__head">
+        <strong>${esc(version.name)}</strong>
+        <span class="badge ${resume ? "badge-green" : "badge-gray"}">${resume ? `v${esc(resume.current_version || 1)}` : "未创建"}</span>
+      </div>
+      <p class="small muted">${esc(version.hint)}</p>
+      <ol class="graft-version-card__rules">${items}</ol>
+      ${placeholder}
+      <div class="graft-version-card__actions">${action}</div>
+    </article>`;
+  }).join("");
+  return `<section class="graft-version-library" data-graft-version-library aria-label="简历版本库">
+    <div class="graft-version-library__head">
+      <h3>版本库</h3>
+      <p>四类岗位方向各一卡；每版只保留最多 3 条项目规则。</p>
+    </div>
+    <div class="graft-version-library__grid">${cards}</div>
+  </section>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings                                                            */
+/* ------------------------------------------------------------------ */
+
+export function balanceTier(status = {}) {
+  const data = status && typeof status === "object" ? status : {};
+  const daily = data.daily && typeof data.daily === "object" ? data.daily : {};
+  if (data._degraded) return { key: "unknown", label: "状态未加载", detail: "刷新后重试" };
+  if (daily.blocked === true || daily.remaining === 0) {
+    return { key: "blocked", label: "已达今日上限", detail: `今日 ${daily.calls ?? "—"} 次调用` };
+  }
+  if (!data.api_key_configured) {
+    return { key: "unconfigured", label: "未配置模型", detail: "先连接 AI 助手" };
+  }
+  if (daily.cap != null) {
+    return { key: "metered", label: "额度内", detail: `剩余 ${daily.remaining ?? "—"} / ${daily.cap} 次` };
+  }
+  return { key: "unlimited", label: "未设日上限", detail: `今日 ${daily.calls ?? 0} 次调用` };
+}
+
+export function balanceTierHtml(status = {}) {
+  const tier = balanceTier(status);
+  return `<section class="panel graft-balance" data-graft-balance aria-label="余额分型">
+    <div class="panel-head">
+      <div><h3>余额分型</h3><p>按真实运行状态区分，不显示估算余额。</p></div>
+      <span class="badge ${tier.key === "blocked" ? "badge-red" : tier.key === "unknown" ? "badge-gray" : "badge-green"}">${esc(tier.label)}</span>
+    </div>
+    <p class="small muted" data-graft-balance-detail>${esc(tier.detail)}</p>
+  </section>`;
+}
+
+export function settingsAuthCardHtml(auth = {}) {
+  const data = auth && typeof auth === "object" ? auth : {};
+  const authenticated = Boolean(data.authenticated);
+  const unavailable = Number(data.status) === 401;
+  const degraded = Boolean(data.degraded || data._degraded);
+  const stateLabel = unavailable
+    ? "401 未授权"
+    : degraded
+      ? "状态加载失败"
+      : authenticated ? "已认证" : "本地个人模式";
+  const badgeClass = unavailable
+    ? "badge-red"
+    : degraded
+      ? "badge-amber"
+      : authenticated ? "badge-green" : "badge-gray";
+  const detail = unavailable
+    ? "请登录后重试；本页不会用全 0 数据冒充加载成功。"
+    : degraded
+      ? "状态加载失败；若为认证部署请重新登录。"
+      : authenticated
+        ? "当前会话已认证。"
+        : "当前部署允许匿名使用；无需登录。";
+  return `<section class="panel graft-auth" data-graft-auth-card aria-label="401 状态卡">
+    <div class="panel-head">
+      <div><h3>401 状态卡</h3><p>认证模式与本地个人模式分别显示，不把未登录伪装成空数据。</p></div>
+      <span class="badge ${badgeClass}">${esc(stateLabel)}</span>
+    </div>
+    <p class="small muted">${detail}</p>
+  </section>`;
+}
+
+export function settingsGuardrailHtml() {
+  return `<section class="panel graft-settings-guardrail" data-graft-settings-guardrail aria-label="整库备份入口">
+    <div class="panel-head">
+      <div><h3>整库备份</h3><p>导出岗位库 JSON；还原步骤见弹窗指引。</p></div>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" type="button" data-action="export-jobs-backup">整库备份</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="show-backup-guide">还原指引</button>
+      </div>
+    </div>
+  </section>`;
+}

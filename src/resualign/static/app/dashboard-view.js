@@ -12,6 +12,7 @@ import {
   skillGapHtml,
 } from "./format.js";
 import { icon } from "./icons.js";
+import { todayAppliedHtml } from "./graft.js";
 
 function escAttr(value) {
   return esc(String(value ?? ""));
@@ -120,10 +121,6 @@ export async function renderDashboard(container) {
 
   const kpi = { ...defaults.kpi, ...(payload.kpi || {}) };
   const jobsTotal = toNumber(kpi.jobs) || jobs.length;
-  const applied = toNumber(kpi.applied);
-  const interview = toNumber(kpi.interview);
-  const offer = toNumber(kpi.offer);
-  const declined = toNumber(kpi.declined);
   const resumeList = Array.isArray(resumes) ? resumes : [];
 
   /* B7-F：#111 / ADR-0041 决定 5 的口径不变（只数 usable≥1），但分子改由
@@ -186,20 +183,7 @@ export async function renderDashboard(container) {
     <div class="metric-cell" data-kpi="jobs">
       <div class="metric-label">跟踪岗位</div>
       <div class="metric-value">${escAttr(jobsTotal)} <span>个</span></div>
-      <div class="metric-counts">
-        <a class="count-pair" href="#/jobs?status=applied" aria-label="查看已投递的 ${escAttr(applied)} 个岗位">
-          <span class="dot metric-dot metric-dot--applied" aria-hidden="true"></span><span>已投递</span><span class="count-pair__value">${escAttr(applied)}</span>
-        </a>
-        <a class="count-pair" href="#/jobs?status=interview" aria-label="查看面试中的 ${escAttr(interview)} 个岗位">
-          <span class="dot metric-dot metric-dot--interview" aria-hidden="true"></span><span>面试中</span><span class="count-pair__value">${escAttr(interview)}</span>
-        </a>
-        <a class="count-pair" href="#/jobs?status=offer" aria-label="查看已拿 Offer 的 ${escAttr(offer)} 个岗位">
-          <span class="dot metric-dot metric-dot--offer" aria-hidden="true"></span><span>已拿 Offer</span><span class="count-pair__value">${escAttr(offer)}</span>
-        </a>
-        <a class="count-pair" href="#/jobs?status=withdrawn" aria-label="查看已放弃的 ${escAttr(declined)} 个岗位">
-          <span class="dot metric-dot metric-dot--withdrawn" aria-hidden="true"></span><span>放弃</span><span class="count-pair__value">${escAttr(declined)}</span>
-        </a>
-      </div>
+      <div class="metric-hint" data-graft-kpi-dedup>状态分布统一见上方「投递漏斗」，此处不再重复计数。</div>
     </div>
     <div class="metric-cell" data-kpi="aligned">
       <div class="metric-label">已完成对齐</div>
@@ -362,7 +346,8 @@ export async function renderDashboard(container) {
   container.innerHTML = `
     <div class="view view-scroll dashboard-view">
       ${emptyGuide}
-      <div class="metric-strip dashboard-strip" data-dashboard-kpis>${kpiCards}</div>
+      <section class="panel dashboard-panel" data-dashboard-funnel></section>
+      <div class="metric-strip dashboard-strip" data-dashboard-kpis>${kpiCards}${todayAppliedHtml(jobs)}</div>
       <div class="dash-grid">
         <section class="panel dashboard-panel main-pane">
           <div class="panel-head">
@@ -401,7 +386,7 @@ export async function renderDashboard(container) {
             </div>
           </div>
         </section>
-        <aside class="panel dashboard-panel aux-pane">
+        <aside class="panel dashboard-panel aux-pane is-deemphasized" data-graft-skill-deemphasis>
           <div class="panel-head">
             <div>
               <h2>岗位高频技能</h2>
@@ -414,7 +399,6 @@ export async function renderDashboard(container) {
           </div>
         </aside>
       </div>
-      <section class="panel dashboard-panel" data-dashboard-funnel></section>
     </div>`;
   loadDashboardFunnel(container).catch(() => {});
 }

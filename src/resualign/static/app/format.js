@@ -4761,6 +4761,9 @@ export function recordApplicationFormHtml(job) {
   const jobId = (job && job.job_id) || "";
   return (
     '<form data-form="record-application" data-id="' + esc(jobId) + '">'
+    + '<div class="graft-delivery-guard" data-graft-record-guard>'
+    + '<span class="pill">快照留痕</span><span class="pill">终态确认</span><span class="pill">重复拦截</span>'
+    + '</div>'
     + '<p class="small muted">记录后会绑定当前定稿版本，作为投递证据。</p>'
     + '<label><span>投递渠道</span><select class="field-input" name="channel">'
     + options + "</select></label>"
