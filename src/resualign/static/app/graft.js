@@ -384,6 +384,50 @@ export const RESUME_VERSION_LIBRARY = [
   { key: "java", name: "Java 版", hint: "面向 Java 服务端岗位" },
 ];
 
+/* 四类方向的真实简历标题/正文匹配词表。只做方向归类，不生成数据：
+ * "ai" 只认「AI 应用 / 人工智能」这类语义词组，避免子串误中 "Main 后端"。 */
+const VERSION_MATCH_HINTS = {
+  ai: [
+    ["ai 应用开发", 12],
+    ["ai应用开发", 12],
+    ["ai 应用", 6],
+    ["ai应用", 6],
+    ["人工智能应用", 6],
+    ["大模型应用", 5],
+    ["大模型", 3],
+    ["llm", 2],
+  ],
+  backend: [
+    ["后端全栈", 12],
+    ["后端开发", 9],
+    ["后端工程师", 9],
+    ["服务端", 6],
+    ["全栈开发", 6],
+    ["全栈", 5],
+    ["后端", 4],
+  ],
+  agent: [
+    ["agent·rag", 16],
+    ["rag", 9],
+    ["agent 研发", 9],
+    ["agent研发", 9],
+    ["智能体", 8],
+    ["agent", 6],
+    ["大模型", 3],
+  ],
+  java: [
+    ["java 后台", 11],
+    ["java后台", 11],
+    ["java 全栈", 10],
+    ["java全栈", 10],
+    ["java 后端", 8],
+    ["java后端", 8],
+    ["java 开发", 6],
+    ["java开发", 6],
+    ["java", 4],
+  ],
+};
+
 function versionRules(version, max = 3) {
   const content = text(version && version.content);
   const explicit = safeList(version && version.project_rules)
@@ -403,18 +447,54 @@ function versionRules(version, max = 3) {
     .slice(0, max);
 }
 
-function matchResume(resumes, version) {
-  const name = text(version && version.name).toLowerCase();
-  const stem = name.replace(/\s*版$/, "").trim();
+function hintScore(value, hints) {
+  const haystack = text(value).toLowerCase();
+  if (!haystack) return 0;
+  return hints.reduce(
+    (score, [keyword, weight]) => (haystack.includes(keyword) ? score + weight : score),
+    0,
+  );
+}
+
+function matchResume(resumes, version, used = new Set()) {
   const key = text(version && version.key).toLowerCase();
-  return safeList(resumes).find((resume) => {
-    const title = text(resume && resume.title).toLowerCase();
-    if (!title) return false;
-    if (title === name || (stem && title.startsWith(stem))) return true;
-    /* Key is only an exact title fallback; substring key matching would let
-     * "ai" match unrelated titles such as "Main …". */
-    return Boolean(key && title === key);
-  }) || null;
+  const name = text(version && version.name);
+  const lowerName = name.toLowerCase();
+  const stem = lowerName.replace(/\s*版$/, "").trim();
+  const hints = VERSION_MATCH_HINTS[key] || [];
+  let best = null;
+  let bestScore = 0;
+  safeList(resumes).forEach((resume) => {
+    if (!resume || used.has(resume.resume_id)) return;
+    const title = text(resume.title);
+    if (!title) return;
+    const lowerTitle = title.toLowerCase();
+    let score = 0;
+    if (lowerTitle === lowerName || (stem && lowerTitle.startsWith(stem))) {
+      score += 100;
+    }
+    score += hintScore(title, hints) * 2;
+    score += hintScore(String(resume.content || "").slice(0, 1200), hints);
+    if (score <= 0) return;
+    /* 有真实诊断时多为更完整的主简历；只在同分时起偏好作用。 */
+    if (resume.latest_diagnosis && resume.latest_diagnosis.score != null) score += 1;
+    if (score > bestScore || (score === bestScore && best == null)) {
+      best = resume;
+      bestScore = score;
+    }
+  });
+  return best;
+}
+
+function assignVersionResumes(resumes) {
+  const used = new Set();
+  const assignments = {};
+  RESUME_VERSION_LIBRARY.forEach((version) => {
+    const resume = matchResume(resumes, version, used);
+    assignments[version.key] = resume;
+    if (resume && resume.resume_id) used.add(resume.resume_id);
+  });
+  return assignments;
 }
 
 export function versionLibraryHtml(resumes = []) {
@@ -424,8 +504,9 @@ export function versionLibraryHtml(resumes = []) {
   } catch {
     preferredId = "";
   }
+  const assignments = assignVersionResumes(resumes);
   const matchedResumes = RESUME_VERSION_LIBRARY
-    .map((version) => matchResume(resumes, version))
+    .map((version) => assignments[version.key])
     .filter(Boolean);
   const currentResume =
     matchedResumes.find((resume) => resume.resume_id === preferredId) ||
@@ -433,7 +514,7 @@ export function versionLibraryHtml(resumes = []) {
     matchedResumes[0] ||
     null;
   const cards = RESUME_VERSION_LIBRARY.map((version) => {
-    const resume = matchResume(resumes, version);
+    const resume = assignments[version.key] || null;
     const rules = versionRules(resume || {});
     const items = rules.length
       ? rules.map((rule) => `<li>${esc(rule)}</li>`).join("")
@@ -453,7 +534,7 @@ export function versionLibraryHtml(resumes = []) {
     const atsText = Number.isFinite(scoreValue)
       ? `ATS ${Math.max(0, Math.min(100, Math.round(scoreValue)))}`
       : "ATS 未诊断";
-    const countLabel = resume ? `${Math.min(3, rules.length || 3)} 项经历` : "待创建";
+    const countLabel = resume ? `项目清单 ${Math.min(3, rules.length || 3)} 条` : "待创建";
     const actions = resume
       ? `
         ${isCurrent
@@ -462,7 +543,7 @@ export function versionLibraryHtml(resumes = []) {
         <button class="btn btn-outline btn-sm" type="button" data-action="export-resume-md" data-id="${esc(resume.resume_id)}">导出</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}" data-resume-history="1">版本历史</button>`
       : `<button class="btn btn-outline btn-sm" type="button" data-action="new-resume">创建此版本</button>`;
-    return `<article class="graft-version-card${resume ? "" : " is-skeleton"}" data-graft-version="${esc(version.key)}">
+    return `<article class="graft-version-card${resume ? "" : " is-skeleton"}${isCurrent ? " is-current" : ""}" data-graft-version="${esc(version.key)}">
       <div class="graft-version-card__head">
         <strong>${esc(version.name)}</strong>
         <span class="badge ${isCurrent ? "badge-green" : resume ? "badge-blue" : "badge-gray"}">${resume ? (isCurrent ? `当前 · v${esc(resume.current_version || 1)}` : `v${esc(resume.current_version || 1)}`) : "未创建"}</span>
@@ -512,13 +593,50 @@ export function balanceTier(status = {}) {
 }
 
 export function balanceTierHtml(status = {}) {
+  const data = status && typeof status === "object" ? status : {};
+  const daily = data.daily && typeof data.daily === "object" ? data.daily : {};
   const tier = balanceTier(status);
+  const asCount = (value) => {
+    if (value == null || value === "") return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(0, Math.round(number)) : null;
+  };
+  const calls = asCount(daily.calls);
+  const cap = asCount(daily.cap);
+  const remaining = asCount(daily.remaining);
+  let fill = 0;
+  let meterText = "未设每日上限";
+  if (tier.key === "metered" && cap) {
+    const used = calls != null ? calls : Math.max(0, cap - (remaining == null ? cap : remaining));
+    fill = Math.max(0, Math.min(100, Math.round((used / cap) * 100)));
+    meterText = `${used} / ${cap} 次`;
+  } else if (tier.key === "blocked") {
+    fill = 100;
+    meterText = cap && calls != null ? `${calls} / ${cap} 次` : `今日 ${calls == null ? "—" : calls} 次调用`;
+  } else if (tier.key === "unconfigured") {
+    meterText = "未配置模型";
+  } else if (tier.key === "unknown") {
+    meterText = "状态未加载";
+  } else if (calls != null) {
+    meterText = `今日 ${calls} 次调用`;
+  }
+  const fillTone = tier.key === "blocked" ? " is-blocked" : cap ? "" : " is-unbounded";
+  const detailText =
+    tier.key === "unlimited"
+      ? "未设每日上限，不显示估算余额。"
+      : tier.key === "blocked" && cap == null
+        ? "已达今日上限；今日调用次数见下方状态。"
+        : tier.detail;
   return `<section class="panel graft-balance" data-graft-balance aria-label="余额分型">
     <div class="panel-head">
       <div><h3>余额分型</h3><p>按真实运行状态区分，不显示估算余额。</p></div>
       <span class="badge ${tier.key === "blocked" ? "badge-red" : tier.key === "unknown" ? "badge-gray" : "badge-green"}">${esc(tier.label)}</span>
     </div>
-    <p class="small muted" data-graft-balance-detail>${esc(tier.detail)}</p>
+    <p class="small muted" data-graft-balance-detail>${esc(detailText)}</p>
+    <div class="graft-balance__meter" data-graft-balance-meter role="progressbar" aria-label="今日调用额度" aria-valuemin="0" aria-valuemax="${cap ?? 100}" aria-valuenow="${tier.key === "blocked" ? (cap ?? 100) : (calls ?? 0)}">
+      <div class="graft-balance__track"><i class="graft-balance__fill${fillTone}" style="--fill:${fill}%"></i></div>
+      <div class="graft-balance__meta"><span>${esc(meterText)}</span><span>${cap ? `${fill}%` : "未设上限"}</span></div>
+    </div>
   </section>`;
 }
 
@@ -578,6 +696,7 @@ export function localDataCardHtml(status = {}, settings = {}) {
     return Number.isFinite(number) && number >= 0 ? String(Math.round(number)) : "—";
   };
   const path = text(jobTable.path);
+  const jdDir = text(jobTable.jd_dir);
   return `<section class="panel graft-local-data" data-graft-local-data aria-label="本地数据">
     <div class="panel-head">
       <div>
@@ -587,7 +706,10 @@ export function localDataCardHtml(status = {}, settings = {}) {
       <span class="badge badge-gray">本地</span>
     </div>
     <div class="graft-local-data__rows">
-      <div class="graft-local-data__wide"><span>${path ? "岗位总表" : "数据目录"}</span><strong>${esc(path || "RESUALIGN_DATA_DIR")}</strong></div>
+      ${path
+        ? `<div class="graft-local-data__wide"><span>岗位总表 CSV</span><code>${esc(path)}</code></div>`
+        : '<div class="graft-local-data__wide"><span>数据目录</span><strong>RESUALIGN_DATA_DIR</strong></div>'}
+      ${jdDir ? `<div class="graft-local-data__wide"><span>JD 库目录</span><code>${esc(jdDir)}</code></div>` : ""}
       <div><span>岗位</span><strong>${esc(count(data.job_count))}</strong></div>
       <div><span>主简历</span><strong>${esc(count(data.resume_count))}</strong></div>
       <div><span>投递记录</span><strong>${esc(count(data.application_count))}</strong></div>
@@ -615,10 +737,24 @@ export function themePanelHtml(mode = "system") {
 export function settingsGuardrailHtml() {
   return `<section class="panel graft-settings-guardrail" data-graft-settings-guardrail aria-label="维护">
     <div class="panel-head">
-      <div><h3>维护</h3><p>整库备份与还原：导出岗位库 JSON；还原步骤见弹窗指引。</p></div>
+      <div><h3>维护</h3><p>整库备份、还原与推荐索引重建；只操作本地数据。</p></div>
       <div class="row">
         <button class="btn btn-outline btn-sm" type="button" data-action="export-jobs-backup">整库备份</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="show-backup-guide">还原指引</button>
+      </div>
+    </div>
+    <div class="graft-settings-guardrail__rows">
+      <div class="graft-settings-guardrail__row">
+        <div><strong>整库备份与还原</strong><span>导出岗位库 JSON；还原步骤见弹窗指引，不改数据库结构。</span></div>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="show-backup-guide">查看</button>
+      </div>
+      <div class="graft-settings-guardrail__row">
+        <div><strong>重建推荐索引</strong><span>用于「按简历推荐」；只重算索引，不删岗位与简历。</span></div>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="rebuild-embeddings">重建</button>
+      </div>
+      <div class="graft-settings-guardrail__row">
+        <div><strong>恢复默认设置</strong><span>仅重置 AI 连接配置与分类词表；不影响 LLM 节点、Token 与岗位数据。</span></div>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="reset-settings">查看</button>
       </div>
     </div>
   </section>`;

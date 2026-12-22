@@ -117,7 +117,7 @@ async function renderResumeListView(app) {
     .map((resume) => {
       const isSelected = resume.resume_id === currentId;
       return `
-      <div class="card resume-pick-card${isSelected ? " is-selected" : ""}" data-resume-card data-resume-id="${esc(resume.resume_id)}">
+      <div class="card resume-card resume-pick-card${isSelected ? " is-selected" : ""}" data-resume-card data-resume-id="${esc(resume.resume_id)}">
         <button class="resume-pick-card__main" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}">
           <span class="card-title">${esc(resume.title)}</span>
           <span class="card-meta" data-resume-card-meta>v${esc(resume.current_version)} · ${esc(formatDate(resume.updated_at))} · <span data-resume-chars>${esc(resumeCharsLabel(resume.content))}</span></span>

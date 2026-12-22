@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-20T19:26:17.646Z",
+  "generatedAt": "2026-12-22T22:28:11.542Z",
   "files": {
-    "stylesCssBytes": 354480,
-    "stylesCssGzipBytes": 71976,
+    "stylesCssBytes": 388466,
+    "stylesCssGzipBytes": 75984,
     "appJsFiles": 18
   },
   "css": {
-    "ruleBlocks": 2154,
-    "atRuleBlocks": 173,
-    "selectorCount": 1664,
-    "duplicateSelectorCount": 146,
-    "duplicateSelectorGroups": 120,
+    "ruleBlocks": 2411,
+    "atRuleBlocks": 176,
+    "selectorCount": 1898,
+    "duplicateSelectorCount": 154,
+    "duplicateSelectorGroups": 128,
     "duplicateSelectorsTop20": [
       [
         ".topbar",
@@ -100,19 +100,19 @@
     "breakpoints": [
       [
         "(max-width: 640px)",
-        32
+        33
       ],
       [
         "(max-width: 900px)",
-        25
+        26
+      ],
+      [
+        "(max-width: 1200px)",
+        4
       ],
       [
         "print",
         4
-      ],
-      [
-        "(max-width: 1200px)",
-        3
       ],
       [
         "(hover: none), (pointer: coarse)",

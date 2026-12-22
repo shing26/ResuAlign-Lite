@@ -3297,6 +3297,25 @@ const actions = {
       `<pre class="pre small">${esc(backupRestoreGuide())}</pre>`,
     );
   },
+  /* 维护卡「重建推荐索引」：复用现有 /api/jobs/embeddings/rebuild（只重算
+   * 向量索引，不删岗位/简历）；未启用时如实提示，不假装成功。 */
+  "rebuild-embeddings": async (button) => {
+    if (button) button.disabled = true;
+    try {
+      const body = await api("/api/jobs/embeddings/rebuild", { method: "POST" });
+      if (body && body.enabled === false) {
+        toast("推荐索引未启用：请先在节点设置中配置嵌入模型", "info");
+      } else if (body && body.started === false) {
+        toast("推荐索引正在重建中，请稍后查看", "info");
+      } else {
+        toast("已开始重建推荐索引", "success");
+      }
+    } catch (error) {
+      toast(error.message || "重建推荐索引失败", "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  },
   "export-batch-csv": () => {
     if (!state.batchAlign) {
       toast("暂无批量对比结果", "error");

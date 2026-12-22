@@ -554,9 +554,9 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
               <div class="align-metric"><b>${alignment.eval_score && alignment.eval_score.hallucination_detected === false ? "通过" : alignment.eval_score && alignment.eval_score.hallucination_detected === true ? "风险" : "—"}</b><span>幻觉检测</span></div>
             </div>`}
           </div>
-          <div class="panel panel--success final-draft-panel" data-final-draft-panel hidden></div>
-          ${viewMode === "a4" ? `<div class="a4-wrap" data-a4-wrap>${renderA4PaperHtml(liveSheetDraft)}</div>` : `<div class="diff-list">${diffList(session, jobId)}</div>`}
           <div class="wb-blocked-mount">${blockedGateHtml(session)}</div>
+          ${viewMode === "a4" ? `<div class="a4-wrap" data-a4-wrap>${renderA4PaperHtml(liveSheetDraft)}</div>` : `<div class="diff-list">${diffList(session, jobId)}</div>`}
+          <div class="panel panel--success final-draft-panel" data-final-draft-panel hidden></div>
         </section>
         <aside class="wb-preview" aria-label="定稿预览">
           <div class="wb-preview__head">
