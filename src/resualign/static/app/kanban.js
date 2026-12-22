@@ -40,10 +40,10 @@ export async function runCanvasRenderHooks(app) {
 /* ADR-0065：按简历推荐的唯一入口（工具栏按钮 + 一个卡片面板）。
  * 任何失败都降级成一句提示，不弹错、不改任何岗位状态。 */
 export function bindRecommendedPanel(app) {
-  const toggle = app.querySelector("[data-recommended-toggle]");
+  const toggles = [...app.querySelectorAll("[data-recommended-toggle]")];
   const panel = app.querySelector("[data-recommended-panel]");
-  if (!toggle || !panel) return;
-  toggle.addEventListener("click", async () => {
+  if (!toggles.length || !panel) return;
+  const open = async () => {
     panel.hidden = !panel.hidden;
     if (panel.hidden) return;
     panel.innerHTML = '<div class="muted small">正在计算推荐…</div>';
@@ -62,7 +62,8 @@ export function bindRecommendedPanel(app) {
       console.error("recommended jobs failed:", error);
       panel.innerHTML = '<div class="muted small">暂时无法生成推荐。</div>';
     }
-  });
+  };
+  toggles.forEach((toggle) => toggle.addEventListener("click", open));
 }
 
 function isTerminalJobStatus(status) {

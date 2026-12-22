@@ -4,7 +4,8 @@
  * existing views already fetched and deliberately touches no backend,
  * data model, fact guard, or persisted demo data.
  */
-import { canonicalJobStatus, esc } from "./format.js";
+import { canonicalJobStatus, esc, funnelHtml } from "./format.js";
+import { icon } from "./icons.js";
 
 const LONG_OPEN_DAYS = 30;
 
@@ -116,6 +117,10 @@ export function jdCoverageHtml(session) {
       <div><h3>JD 逐条覆盖核对</h3><p>${esc(hint)}</p></div>
       <span class="badge ${status === "ready" ? "badge-green" : "badge-gray"}">${esc(status || "待分析")}</span>
     </div>
+    <div class="graft-coverage__summary" data-graft-coverage-count>
+      <span class="graft-coverage__summary-label">JD 逐条核对</span>
+      <span class="badge badge-green">${coveredCount} / ${items.length} 已覆盖</span>
+    </div>
     ${rows ? `<ol class="graft-coverage__list">${rows}${more}</ol>` : ""}
   </section>`;
 }
@@ -175,6 +180,7 @@ export function deliveryGuardHtml(job = {}, options = {}) {
       <span class="badge ${applied ? "badge-blue" : "badge-gray"}">${applied ? "已记录投递" : "待投递"}</span>
     </div>
     <div class="graft-guard__bar">
+      ${jobId && !applied ? `<button class="btn btn-primary btn-sm" type="button" data-action="record-application" data-id="${esc(jobId)}">记录投递</button>` : ""}
       <span class="pill ${hasDraft ? "pill-success" : "pill-neutral"}">${hasDraft ? "定稿已保存" : "尚无定稿"}</span>
       <span class="pill ${snapshots.length ? "pill-success" : "pill-neutral"}">${snapshots.length ? `${snapshots.length} 份投递快照` : "无投递快照"}</span>
       <span class="pill pill-neutral">${terminalConfirmation}</span>
@@ -201,6 +207,132 @@ export function todayAppliedHtml(jobs, now = new Date()) {
     <div class="metric-value">${count} <span>条</span></div>
     <div class="metric-hint">按岗位投递日期统计；历史峰值口径见投递漏斗。</div>
   </div>`;
+}
+
+export function railTodayCounts(jobs, now = new Date()) {
+  const applied = todayAppliedCount(jobs, now);
+  const draft = safeList(jobs).filter((job) => {
+    const status = canonicalJobStatus(
+      text(job && job.status_canonical) || text(job && job.status),
+    ).toLowerCase();
+    return status === "draft" && !job.applied_at;
+  }).length;
+  return { applied, draft };
+}
+
+export function railQuickJobsHtml(jobs = [], limit = 3) {
+  return safeList(jobs)
+    .filter((job) => {
+      const status = canonicalJobStatus(
+        text(job && job.status_canonical) || text(job && job.status),
+      ).toLowerCase();
+      return job && job.job_id && status === "draft" && !job.applied_at;
+    })
+    .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))
+    .slice(0, limit)
+    .map((job) => `
+      <a class="rail-quick-job" href="#/jobs?job=${encodeURIComponent(job.job_id)}">
+        <strong>${esc(text(job.title) || "未命名岗位")}</strong>
+        <span>${esc(text(job.company) || "未知公司")} · 待投</span>
+      </a>`)
+    .join("") || '<p class="small muted">暂无待投岗位</p>';
+}
+
+export function dashboardFunnelHtml(funnel = {}) {
+  const counts = (funnel && funnel.counts) || {};
+  const total = Number(counts.jobs) || 0;
+  const aligned = Number(counts.aligned) || 0;
+  const completion = total ? Math.round((aligned / total) * 100) : 0;
+  const segments = [
+    {
+      label: "跟踪岗位",
+      value: total,
+      hint: "职位库当前总量",
+      tone: "neutral",
+    },
+    {
+      label: "已对齐",
+      value: aligned,
+      hint: `完成率 ${completion}%`,
+      tone: "accent",
+    },
+    {
+      label: "已保存定稿",
+      value: Number(counts.drafts) || 0,
+      hint: "可直接导出或记录投递",
+      tone: "success",
+    },
+    {
+      label: "已记录投递",
+      value: Number(counts.applications) || 0,
+      hint: "按真实投递记录统计",
+      tone: "info",
+    },
+  ];
+  return `
+    <div class="dashboard-funnel__head">
+      <div><h2>投递漏斗</h2><p>${esc(text(funnel && funnel.note) || "按真实推进状态汇总")}</p></div>
+      <details class="dashboard-funnel__more">
+        <summary>查看明细</summary>
+        <div class="dashboard-funnel__detail">${funnelHtml(funnel)}</div>
+      </details>
+    </div>
+    <div class="dashboard-funnel__segments" data-dashboard-funnel-summary>
+      ${segments.map((segment, index) => `
+        ${index ? '<span class="dashboard-funnel__arrow" aria-hidden="true">›</span>' : ""}
+        <a class="dashboard-funnel__segment dashboard-funnel__segment--${segment.tone}" href="${index === 2 ? "#/jobs?advance=finalized" : index === 3 ? "#/jobs?status=applied" : "#/jobs"}">
+          <span>${esc(segment.label)}</span>
+          <strong>${esc(segment.value)}</strong>
+          <small>${esc(segment.hint)}</small>
+        </a>`).join("")}
+    </div>`;
+}
+
+export function syncRailToday(jobs = [], now = new Date(), options = {}) {
+  const root = document.querySelector("[data-rail-today]");
+  if (!root) return;
+  const counts = railTodayCounts(jobs, now);
+  const applied = root.querySelector("[data-rail-today-applied]");
+  const draft = root.querySelector("[data-rail-today-draft]");
+  if (applied) applied.textContent = String(counts.applied);
+  if (draft) draft.textContent = String(counts.draft);
+  const showQuick = Boolean(options && options.quick);
+  const quick = document.querySelector("[data-rail-quick-jobs]");
+  const list = document.querySelector("[data-rail-quick-list]");
+  if (quick && list) {
+    const html = railQuickJobsHtml(jobs, 3);
+    list.innerHTML = html;
+    quick.hidden = !showQuick || !safeList(jobs).some((job) => {
+      const status = canonicalJobStatus(
+        text(job && job.status_canonical) || text(job && job.status),
+      ).toLowerCase();
+      return job && job.job_id && status === "draft" && !job.applied_at;
+    });
+  }
+}
+
+export function dashboardTodayPendingHtml(jobs = [], quick = null, limit = 3) {
+  const rows = safeList(jobs)
+    .filter((job) => {
+      if (!job || !job.job_id) return false;
+      if (quick && quick.job_id && job.job_id === quick.job_id) return false;
+      const status = canonicalJobStatus(
+        text(job.status_canonical) || text(job.status),
+      ).toLowerCase();
+      return status === "draft" && !job.applied_at;
+    })
+    .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))
+    .slice(0, limit);
+  return rows.length
+    ? rows.map((job) => `
+      <div class="dashboard-pending__row">
+        <div>
+          <strong>${esc(text(job.title) || "未命名岗位")}</strong>
+          <span>${esc(text(job.company) || "未知公司")} · ${esc(text(job.next_step) || "待推进")}</span>
+        </div>
+        <a class="btn btn-outline btn-sm" href="#/workspace/${encodeURIComponent(job.job_id)}">去对齐</a>
+      </div>`).join("")
+    : '<p class="small muted">暂无待投岗位。</p>';
 }
 
 /* ------------------------------------------------------------------ */
@@ -286,6 +418,20 @@ function matchResume(resumes, version) {
 }
 
 export function versionLibraryHtml(resumes = []) {
+  let preferredId = "";
+  try {
+    preferredId = String(localStorage.getItem("resualign.currentResumeId") || "");
+  } catch {
+    preferredId = "";
+  }
+  const matchedResumes = RESUME_VERSION_LIBRARY
+    .map((version) => matchResume(resumes, version))
+    .filter(Boolean);
+  const currentResume =
+    matchedResumes.find((resume) => resume.resume_id === preferredId) ||
+    matchedResumes.find((resume) => resume.in_use) ||
+    matchedResumes[0] ||
+    null;
   const cards = RESUME_VERSION_LIBRARY.map((version) => {
     const resume = matchResume(resumes, version);
     const rules = versionRules(resume || {});
@@ -295,26 +441,53 @@ export function versionLibraryHtml(resumes = []) {
           .map(() => '<li class="graft-skeleton-line" aria-hidden="true"></li>')
           .join("");
     const placeholder = resume ? "" : '<p class="small muted">尚未沉淀项目规则（最多 3 条）</p>';
-    const action = resume
-      ? `<button class="btn btn-outline btn-sm" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}">打开版本</button>`
+    const isCurrent = Boolean(
+      resume && currentResume && resume.resume_id === currentResume.resume_id,
+    );
+    const hasDiagnosis = Boolean(
+      resume && resume.latest_diagnosis && resume.latest_diagnosis.score != null,
+    );
+    const scoreValue = hasDiagnosis
+      ? Number(resume.latest_diagnosis.score)
+      : Number.NaN;
+    const atsText = Number.isFinite(scoreValue)
+      ? `ATS ${Math.max(0, Math.min(100, Math.round(scoreValue)))}`
+      : "ATS 未诊断";
+    const countLabel = resume ? `${Math.min(3, rules.length || 3)} 项经历` : "待创建";
+    const actions = resume
+      ? `
+        ${isCurrent
+          ? '<span class="badge badge-green" data-graft-version-current>当前</span>'
+          : `<button class="btn btn-primary btn-sm" type="button" data-action="set-current-resume" data-id="${esc(resume.resume_id)}">设为当前</button>`}
+        <button class="btn btn-outline btn-sm" type="button" data-action="export-resume-md" data-id="${esc(resume.resume_id)}">导出</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}" data-resume-history="1">版本历史</button>`
       : `<button class="btn btn-outline btn-sm" type="button" data-action="new-resume">创建此版本</button>`;
     return `<article class="graft-version-card${resume ? "" : " is-skeleton"}" data-graft-version="${esc(version.key)}">
       <div class="graft-version-card__head">
         <strong>${esc(version.name)}</strong>
-        <span class="badge ${resume ? "badge-green" : "badge-gray"}">${resume ? `v${esc(resume.current_version || 1)}` : "未创建"}</span>
+        <span class="badge ${isCurrent ? "badge-green" : resume ? "badge-blue" : "badge-gray"}">${resume ? (isCurrent ? `当前 · v${esc(resume.current_version || 1)}` : `v${esc(resume.current_version || 1)}`) : "未创建"}</span>
       </div>
       <p class="small muted">${esc(version.hint)}</p>
+      ${resume ? `<div class="graft-version-card__meta">
+        <span class="badge ${atsText === "ATS 未诊断" ? "badge-gray" : "badge-blue"}">${esc(atsText)}</span>
+        <span class="small muted">${esc(countLabel)}</span>
+      </div>` : ""}
       <ol class="graft-version-card__rules">${items}</ol>
       ${placeholder}
-      <div class="graft-version-card__actions">${action}</div>
+      <div class="graft-version-card__actions">${actions}</div>
     </article>`;
   }).join("");
+  const readyCount = matchedResumes.length;
   return `<section class="graft-version-library" data-graft-version-library aria-label="简历版本库">
     <div class="graft-version-library__head">
       <h3>版本库</h3>
       <p>四类岗位方向各一卡；每版只保留最多 3 条项目规则。</p>
     </div>
     <div class="graft-version-library__grid">${cards}</div>
+    <div class="graft-version-rules-bar" data-graft-version-rules>
+      <span>每版最多 3 个项目 · 按 JD 类型换序，不整体重写；项目顺序即叙事顺序</span>
+      <span class="badge ${readyCount === RESUME_VERSION_LIBRARY.length ? "badge-green" : "badge-gray"}">${readyCount === RESUME_VERSION_LIBRARY.length ? "4 版合规" : `${readyCount} / ${RESUME_VERSION_LIBRARY.length} 版已沉淀`}</span>
+    </div>
   </section>`;
 }
 
@@ -354,6 +527,7 @@ export function settingsAuthCardHtml(auth = {}) {
   const authenticated = Boolean(data.authenticated);
   const unavailable = Number(data.status) === 401;
   const degraded = Boolean(data.degraded || data._degraded);
+  const personalMode = data.personalMode !== false;
   const stateLabel = unavailable
     ? "401 未授权"
     : degraded
@@ -371,19 +545,77 @@ export function settingsAuthCardHtml(auth = {}) {
       : authenticated
         ? "当前会话已认证。"
         : "当前部署允许匿名使用；无需登录。";
+  const email = text(data.email);
+  const modeLabel = authenticated
+    ? email || "当前账号已登录"
+    : personalMode
+      ? "本地 · 个人模式"
+      : "需要登录";
   return `<section class="panel graft-auth" data-graft-auth-card aria-label="401 状态卡">
     <div class="panel-head">
-      <div><h3>401 状态卡</h3><p>认证模式与本地个人模式分别显示，不把未登录伪装成空数据。</p></div>
+      <div><h3>登录与个人模式</h3><p>认证模式与本地个人模式分别显示，不把未登录伪装成空数据。</p></div>
       <span class="badge ${badgeClass}">${esc(stateLabel)}</span>
     </div>
+    <div class="graft-auth__rows">
+      <div><span>账号</span><strong>${esc(modeLabel)}</strong></div>
+      <div><span>部署模式</span><strong>${esc(personalMode ? "本地 · 个人模式" : "认证模式")}</strong></div>
+    </div>
+    ${unavailable ? '<div class="graft-auth__alert" data-graft-auth-401>账号会话已过期（401）：请重新登录，数据不会被全 0 数据冒充。</div>' : ""}
+    ${!authenticated && !personalMode ? '<button class="btn btn-primary btn-sm" type="button" data-action="open-login">去登录</button>' : ""}
     <p class="small muted">${detail}</p>
   </section>`;
 }
 
-export function settingsGuardrailHtml() {
-  return `<section class="panel graft-settings-guardrail" data-graft-settings-guardrail aria-label="整库备份入口">
+export function localDataCardHtml(status = {}, settings = {}) {
+  const data = status && typeof status === "object" ? status : {};
+  const config = settings && typeof settings === "object" ? settings : {};
+  const jobTable =
+    config.job_table && typeof config.job_table === "object"
+      ? config.job_table
+      : {};
+  const count = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? String(Math.round(number)) : "—";
+  };
+  const path = text(jobTable.path);
+  return `<section class="panel graft-local-data" data-graft-local-data aria-label="本地数据">
     <div class="panel-head">
-      <div><h3>整库备份</h3><p>导出岗位库 JSON；还原步骤见弹窗指引。</p></div>
+      <div>
+        <h3>本地数据</h3>
+        <p>SQLite · 运行环境管理</p>
+      </div>
+      <span class="badge badge-gray">本地</span>
+    </div>
+    <div class="graft-local-data__rows">
+      <div class="graft-local-data__wide"><span>${path ? "岗位总表" : "数据目录"}</span><strong>${esc(path || "RESUALIGN_DATA_DIR")}</strong></div>
+      <div><span>岗位</span><strong>${esc(count(data.job_count))}</strong></div>
+      <div><span>主简历</span><strong>${esc(count(data.resume_count))}</strong></div>
+      <div><span>投递记录</span><strong>${esc(count(data.application_count))}</strong></div>
+    </div>
+  </section>`;
+}
+
+export function themePanelHtml(mode = "system") {
+  const active = mode === "light" || mode === "dark" ? mode : "system";
+  const options = [
+    ["light", "浅色", icon("sun", 16)],
+    ["dark", "深色", icon("moon", 16)],
+    ["system", "跟随系统", icon("compass", 16)],
+  ];
+  return `<section class="panel graft-theme" data-graft-theme aria-label="主题">
+    <div class="panel-head">
+      <div><h3>主题</h3><p>与顶栏明暗开关同步</p></div>
+    </div>
+    <div class="graft-theme__options" role="group" aria-label="主题选择">
+      ${options.map(([value, label, glyph]) => `<button class="graft-theme__option${active === value ? " is-active" : ""}" type="button" data-action="set-theme-mode" data-theme-mode="${value}" aria-pressed="${active === value}">${glyph}<span>${label}</span></button>`).join("")}
+    </div>
+  </section>`;
+}
+
+export function settingsGuardrailHtml() {
+  return `<section class="panel graft-settings-guardrail" data-graft-settings-guardrail aria-label="维护">
+    <div class="panel-head">
+      <div><h3>维护</h3><p>整库备份与还原：导出岗位库 JSON；还原步骤见弹窗指引。</p></div>
       <div class="row">
         <button class="btn btn-outline btn-sm" type="button" data-action="export-jobs-backup">整库备份</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="show-backup-guide">还原指引</button>

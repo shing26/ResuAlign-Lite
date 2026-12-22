@@ -69,6 +69,18 @@
         <span class="rail-label">系统设置</span>
       </button>
     </nav>
+    <section class="rail-today" data-rail-today aria-label="今日投递">
+      <h2>今日投递</h2>
+      <div class="rail-today__stats">
+        <span>已投 <b data-rail-today-applied>0</b></span>
+        <span class="rail-today__sep" aria-hidden="true">·</span>
+        <span>待投 <b data-rail-today-draft>0</b></span>
+      </div>
+    </section>
+    <section class="rail-quick-jobs" data-rail-quick-jobs aria-label="岗位快捷" hidden>
+      <h2>岗位快捷</h2>
+      <div class="rail-quick-jobs__list" data-rail-quick-list></div>
+    </section>
     <div class="rail-foot" data-rail-foot>
       <div class="rail-funnel" data-rail-funnel hidden>
         <a class="count-pair" href="#/jobs?status=applied" aria-label="查看已投递的岗位">
@@ -106,6 +118,7 @@
             <span class="theme-toggle-icon" data-theme-icon aria-hidden="true"></span>
             <span data-theme-label>浅色</span>
           </button>
+          <button class="topbar-add-button btn btn-primary" type="button" data-action="show-add-job" aria-label="添加岗位" title="添加岗位">+</button>
         </div>
       </div>
     </header>

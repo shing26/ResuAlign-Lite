@@ -13,7 +13,12 @@ import {
   toast,
 } from "./events.js";
 import { icon } from "./icons.js";
-import { blockedGateHtml, deliveryGuardHtml, jdCoverageHtml } from "./graft.js";
+import {
+  blockedGateHtml,
+  deliveryGuardHtml,
+  jdCoverageHtml,
+  syncRailToday,
+} from "./graft.js";
 import {
   PROVENANCE_LABELS,
   alignProgressPercent,
@@ -117,6 +122,33 @@ function alignmentFailureKind(message, status) {
    * 应该让用户去看被拦截的建议，而不是去换模型（W5）。 */
   if (/(真实性|无依据|缺少来源|证据不足|已拦截)/.test(text)) return "content_gate";
   return "other";
+}
+
+function workbenchMatchDimensionsHtml(job) {
+  const detail =
+    job && job.match_score_detail && typeof job.match_score_detail === "object"
+      ? job.match_score_detail
+      : {};
+  const dimensions = [
+    ["hard_skills", "硬技能"],
+    ["scenario", "场景"],
+    ["expression", "表达"],
+  ];
+  return `<div class="wb-match-dims" data-wb-match-dims>
+    ${dimensions.map(([key, label]) => {
+      const raw = detail[key];
+      const value =
+        raw == null || raw === "" ? Number.NaN : Number(raw);
+      const clamped = Number.isFinite(value)
+        ? Math.max(0, Math.min(100, Math.round(value)))
+        : null;
+      return `<div class="wb-match-dim" data-wb-match-dimension="${key}">
+        <span>${label}</span>
+        <div class="wb-match-dim__track"><i style="--fill:${clamped == null ? 0 : clamped}%"></i></div>
+        <b>${clamped == null ? "—" : clamped}</b>
+      </div>`;
+    }).join("")}
+  </div>`;
 }
 
 /* P0-2 → 方案 A（2026-10-25，用户拍板）：失败/取消/过期横幅采用
@@ -236,6 +268,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
   const profile = jd.profile || {};
   const summary = jdProfileSummary(profile);
   const jobId = job.job_id || "";
+  if (Array.isArray(jobs) && jobs.length) syncRailToday(jobs);
   /* Mirror the legacy workbench contract so renderFinalDraftPanel /
      record-application work identically on the live canvas. */
   const sessionDraft = (session && session.alignment && session.alignment.draft) || null;
@@ -432,12 +465,58 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
       </div>
       ${workbenchAlignmentErrorBanner(alignment)}
       ${workbenchNoSafeRewriteBanner(alignment, gap)}
-      <div class="graft-workbench-strip"><div class="graft-workbench-strip__col">${jdCoverageHtml(session)}</div><div class="graft-workbench-strip__col">${blockedGateHtml(session)}</div></div>
-      <div data-graft-delivery-guard-mount>${deliveryGuardHtml(job, { jobId })}</div>
       <div data-wb-node-picker></div>
       ${workbenchAlignmentNoticeBanner(alignment)}
       ${workbenchGuideHtml(job, hasGuideDraft)}
-      <div class="wb-grid" data-split-layout>
+      <div class="wb-grid wb-grid--tri" data-split-layout data-wb-view-mode="${viewMode}">
+        <aside class="wb-aux wb-aux--analysis ${state.wbMobilePane === "diff" ? "" : "is-active"}" data-wb-pane="controls">
+          <div class="wb-aux__head">
+            <div>
+              <span class="context-kicker">岗位分析</span>
+              <h2>JD 证据与匹配</h2>
+            </div>
+            <span class="badge ${alignment.status === "succeeded" ? "badge-green" : "badge-gray"}">${alignment.status === "succeeded" ? "已分析" : "待分析"}</span>
+          </div>
+          ${workbenchProgressPipelineHtml(session)}
+          <div class="wb-tabs" role="tablist" aria-label="岗位分析面板">
+            <button type="button" class="wb-tab ${inspectorActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="inspector" aria-selected="${inspectorActive}">岗位分析</button>
+            <button type="button" class="wb-tab ${controlsActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="controls" aria-selected="${controlsActive}">优化设置</button>
+          </div>
+          <div class="wb-pane ${inspectorActive ? "active" : ""}" data-wb-pane="controls" data-wb-aux-pane="inspector" data-inspector-pane data-jd-canvas>
+            <section class="pane-section wb-analysis-score">
+              <div class="wb-analysis-score__value">
+                <strong>${matchScore == null ? "—" : esc(matchScore)}</strong>
+                <span>/ 100 匹配分</span>
+              </div>
+              ${workbenchMatchDimensionsHtml(job)}
+            </section>
+            <section class="pane-section">
+              <h3>硬技能</h3>
+              ${renderSkills(profile)}
+            </section>
+            <div class="wb-coverage-mount">${jdCoverageHtml(session)}</div>
+            <section class="pane-section" data-jd-summary>
+              <h3>岗位职责萃取</h3>
+              ${jdNoticeHtml(jd) || ""}
+              ${dutyText ? `<p class="workbench-duty-text">${esc(dutyText)}</p>` : `<p class="small muted">岗位职责摘要生成中。</p>`}
+            </section>
+            <section class="pane-section workbench-gap">
+              <h3>技能缺口</h3>
+              ${gapNoticeHtml(gap) || ""}
+              ${pendingSkillFocus ? (highlightSkillGapHtml(gap.gap_report || gap, pendingSkillFocus) || "") : (renderGap(gap.gap_report || gap) || "")}
+            </section>
+            <details class="raw-jd" data-raw-jd>
+              <summary>查看原始 JD</summary>
+              <pre>${esc(job.jd_text || "")}</pre>
+            </details>
+          </div>
+          <div class="wb-pane ${controlsActive ? "active" : ""}" data-wb-pane="controls-opt" data-wb-aux-pane="controls" data-controls-pane>
+            <section class="pane-section pane-section--controls">
+              <div class="pane-section__head"><h3>优化设置</h3><span class="small muted">主简历与对齐参数</span></div>
+              ${alignmentControls(session, resumes, jobId)}
+            </section>
+          </div>
+        </aside>
         <section class="wb-main ${state.wbMobilePane === "diff" ? "is-active" : ""}" data-wb-pane="diff" data-diff-pane data-resume-canvas>
           <div class="wb-main-head">
             <div>
@@ -477,46 +556,22 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           </div>
           <div class="panel panel--success final-draft-panel" data-final-draft-panel hidden></div>
           ${viewMode === "a4" ? `<div class="a4-wrap" data-a4-wrap>${renderA4PaperHtml(liveSheetDraft)}</div>` : `<div class="diff-list">${diffList(session, jobId)}</div>`}
+          <div class="wb-blocked-mount">${blockedGateHtml(session)}</div>
         </section>
-        <aside class="wb-aux ${state.wbMobilePane === "diff" ? "" : "is-active"}" data-wb-pane="controls">
-          ${workbenchProgressPipelineHtml(session)}
-          <div class="wb-tabs" role="tablist" aria-label="工作台辅助信息">
-            ${viewMode === "a4" ? `<button type="button" class="wb-tab ${suggestActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="suggest" aria-selected="${suggestActive}">建议</button>` : ""}
-            <button type="button" class="wb-tab ${inspectorActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="inspector" aria-selected="${inspectorActive}">岗位分析</button>
-            <button type="button" class="wb-tab ${livesheetActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="livesheet" aria-selected="${livesheetActive}">实时定稿</button>
-            <button type="button" class="wb-tab ${controlsActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="controls" aria-selected="${controlsActive}">优化设置</button>
+        <aside class="wb-preview" aria-label="定稿预览">
+          <div class="wb-preview__head">
+            <div>
+              <span class="context-kicker">定稿预览 · A4</span>
+              <h2>${esc(job.final_draft ? "定稿已保存" : "当前工作草稿")}</h2>
+              <p>${liveSheetDraft ? "右侧实时同步，采纳一条即刷新" : "尚无草稿，完成对齐后在此预览"}</p>
+            </div>
+            ${viewMode === "a4" ? `<div class="wb-preview__mode"><button type="button" class="wb-tab ${suggestActive ? "active" : ""}" data-action="set-wb-tab-v3" data-wb-tab-v3="suggest" aria-selected="${suggestActive}">建议</button></div>` : ""}
           </div>
           ${viewMode === "a4" ? `<div class="wb-pane ${suggestActive ? "active" : ""}" data-wb-pane="suggest" data-wb-aux-pane="suggest" data-suggest-pane>
             <div class="suggest-pane__head"><h3>改写建议</h3><span class="small muted">采纳后将自动应用到定稿</span></div>
             ${diffList(session, jobId)}
           </div>` : ""}
-          <div class="wb-pane ${inspectorActive ? "active" : ""}" data-wb-pane="controls" data-wb-aux-pane="inspector" data-inspector-pane data-jd-canvas>
-            <section class="pane-section" data-jd-summary>
-              <h3>岗位职责萃取</h3>
-              ${jdNoticeHtml(jd) || ""}
-              ${dutyText ? `<p class="workbench-duty-text">${esc(dutyText)}</p>` : `<p class="small muted">岗位职责摘要生成中。</p>`}
-            </section>
-            <section class="pane-section">
-              <h3>硬技能</h3>
-              ${renderSkills(profile)}
-            </section>
-            <section class="pane-section workbench-gap">
-              <h3>技能缺口</h3>
-              ${gapNoticeHtml(gap) || ""}
-              ${pendingSkillFocus ? (highlightSkillGapHtml(gap.gap_report || gap, pendingSkillFocus) || "") : (renderGap(gap.gap_report || gap) || "")}
-            </section>
-            <details class="raw-jd" data-raw-jd>
-              <summary>查看原始 JD</summary>
-              <pre>${esc(job.jd_text || "")}</pre>
-            </details>
-          </div>
-          <div class="wb-pane ${controlsActive ? "active" : ""}" data-wb-pane="controls-opt" data-wb-aux-pane="controls" data-controls-pane>
-            <section class="pane-section pane-section--controls">
-              <div class="pane-section__head"><h3>优化设置</h3><span class="small muted">主简历与对齐参数</span></div>
-              ${alignmentControls(session, resumes, jobId)}
-            </section>
-          </div>
-          <div class="wb-pane ${livesheetActive ? "active" : ""}" data-wb-pane="livesheet" data-wb-aux-pane="livesheet" data-live-sheet-pane></div>
+          <div class="wb-pane active wb-preview__pane" data-wb-pane="livesheet" data-wb-aux-pane="livesheet" data-live-sheet-pane></div>
         </aside>
         <form data-form="wb-run" hidden aria-hidden="true">
           <input type="hidden" name="job_id" value="${jobId}">
@@ -526,6 +581,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <input type="checkbox" name="run_eval" hidden>
         </form>
       </div>
+      <div class="wb-guard-mount" data-graft-delivery-guard-mount>${deliveryGuardHtml(job, { jobId })}</div>
       ${barActive ? `<div class="wb-action-bar" data-wb-action-bar>${mobileActionBarHtml(resumes, alignmentRunning, alignment, blockedPanelRendered, blockedCount)}</div>` : ""}
     </div>`;
   const form = $("[data-form='split-align']");
@@ -541,6 +597,18 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
         (item) => item.resume_id === state.route.resumeId,
       );
       if (match) resumeSelect.value = match.resume_id;
+    } else if (resumeSelect) {
+      let preferredResumeId = "";
+      try {
+        preferredResumeId = String(
+          localStorage.getItem("resualign.currentResumeId") || "",
+        );
+      } catch {
+        preferredResumeId = "";
+      }
+      if (resumes.some((item) => item.resume_id === preferredResumeId)) {
+        resumeSelect.value = preferredResumeId;
+      }
     }
     if (previous.granularity && granularity) granularity.value = previous.granularity;
     if (previous.focus && focus) focus.value = previous.focus;

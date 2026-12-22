@@ -36,12 +36,15 @@ import {
   toast,
   vocabularyList,
 } from "./events.js";
-import { initTheme, toggleTheme } from "./theme.js";
+import { getThemeMode, initTheme, setThemeMode, toggleTheme } from "./theme.js";
 import {
   balanceTierHtml,
   deliveryGuardHtml,
+  localDataCardHtml,
   settingsAuthCardHtml,
   settingsGuardrailHtml,
+  syncRailToday,
+  themePanelHtml,
 } from "./graft.js";
 import { renderDashboard } from "./dashboard-view.js";
 import { renderReviewView } from "./review-view.js";
@@ -209,7 +212,7 @@ const PAGE_META = {
   workspace: ["对齐工作台", "看岗位、审改写建议、保存定稿"],
   jobs: ["职位", "粘贴 JD、筛选岗位与记录投递"],
   resume: ["简历中心", "管理简历版本与体检结果"],
-  settings: ["系统设置", "连接 AI 助手；其余选项按需展开"],
+  settings: ["系统设置", "连接 AI 助手、配置节点与自动化规则"],
 };
 
 function parseHash() {
@@ -320,6 +323,29 @@ function refreshJobsRailTotal(fallbackCount) {
     .finally(() => {
       jobsRailTotalFetch = null;
     });
+}
+
+/* 侧栏「今日投递」卡在六个页面都要显示真实统计。各业务视图拿到岗位列表后
+ * 会自己调用 syncRailToday；简历中心 / 系统设置不拉岗位列表，这里补一次
+ * summary 请求（同一接口，不新增后端字段），避免显示假 0。 */
+let railTodayFetch = null;
+function refreshRailToday() {
+  if (Array.isArray(state.jobs) && state.jobs.length) {
+    syncRailToday(state.jobs);
+    return;
+  }
+  if (railTodayFetch) return railTodayFetch;
+  railTodayFetch = api("/api/jobs?view=summary&limit=500")
+    .then((rows) => {
+      const jobs = Array.isArray(rows) ? rows : [];
+      state.jobs = jobs;
+      syncRailToday(jobs);
+    })
+    .catch(() => {})
+    .finally(() => {
+      railTodayFetch = null;
+    });
+  return railTodayFetch;
 }
 
 /* 蓝图路由收口：hash → 视图分发的唯一入口。route 名直接来自 hash
@@ -435,9 +461,11 @@ async function handleRoute(app) {
             : state.route.resumeId,
         showList: state.route.resumeId === RESUME_LIST_SENTINEL,
       });
+      void refreshRailToday();
       break;
     case "settings":
       await renderSettingsView(app);
+      void refreshRailToday();
       break;
     case "today":
       /* v3 移除了今日待办，但这个 hash 仍可能来自书签、旧文档或分享。
@@ -970,6 +998,9 @@ async function renderSettingsView(app) {
     status: state.settingsStatus._http_status === 401 ? 401 : null,
     degraded: Boolean(state.settingsStatus._degraded),
     authenticated: Boolean(state.token),
+    personalMode:
+      state.personal !== false && state.settingsStatus.personal_mode !== false,
+    email: currentUser && currentUser.email ? currentUser.email : "",
   });
   state.llmNodes = Array.isArray(nodes) ? nodes : [];
   state.automationRules = Array.isArray(rules) ? rules : [];
@@ -996,76 +1027,99 @@ async function renderSettingsView(app) {
   const localIngestTokenText = settingsLoadFailed
     ? "读取失败，请刷新重试"
     : state.settings.local_ingest_token || "生成中…";
+  const ingestTokenReady =
+    !settingsLoadFailed && Boolean(state.settings.local_ingest_token);
   const expertPanelsHtml = `
       ${settingsBentoHtml(activeNode, latency, state.settingsStatus)}
-      ${roleBindingsPanelHtml(
-        (state.roleBindings && state.roleBindings.roles) || [],
-        state.llmNodes,
-        (state.roleBindings && state.roleBindings.bindings) || {},
-      )}
-      ${settingsGuardrailHtml()}
-      ${balanceTierHtml(state.settingsStatus)}
-      ${settingsAuthCard}
-      <section class="panel local-ingest-panel" data-local-ingest-panel>
+      <section class="panel console-main" data-llm-nodes-panel>
         <div class="panel-head">
           <div>
-            <h2>本地摄入 Token</h2>
-            <p>油猴脚本访问 /api/jobs/local-ingest 的密钥</p>
+            <h2>LLM 节点</h2>
+            <p>主节点与备用节点</p>
           </div>
-          <button class="btn btn-outline btn-sm" type="button" data-action="reset-local-ingest-token">重置</button>
+          <div class="row">
+            <button class="btn btn-outline btn-sm" type="button" data-action="llm-nodes-test-all">测试全部节点</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="llm-node-add">新增节点</button>
+          </div>
         </div>
         <div class="panel-body">
-          <div class="token-row">
-            <code class="token-value" data-local-ingest-token>${esc(localIngestTokenText)}</code>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="copy-local-ingest-token">复制</button>
+          <div class="llm-node-grid node-grid" data-llm-node-grid>
+            ${nodeCards || `<div class="muted small" data-llm-node-empty>还没有配置节点，点击「新增节点」创建第一个。</div>`}
           </div>
-          <p class="small muted">首次启动自动生成；重置后旧 Token 立即失效，需同步更新油猴脚本配置。</p>
+          <form data-form="settings-eval-default" class="llm-eval-default">
+            <label class="check-line">
+              <input type="checkbox" name="eval_default" ${state.settings.eval_default ? "checked" : ""}>
+              运行对齐时默认开启评估（幻觉检测 / AI 对齐匹配分）
+            </label>
+            <div class="small muted">每任务额外一次 LLM 调用；工作台可按次覆盖。</div>
+            <div class="row mt-3">
+              <button class="btn btn-outline btn-sm" type="submit">保存评估开关</button>
+            </div>
+          </form>
         </div>
-      </section>
-      <div class="settings-main">
-        <section class="panel console-main" data-llm-nodes-panel>
-          <div class="panel-head">
-            <div>
-              <h2>LLM 节点</h2>
-              <p>主节点与备用节点</p>
-            </div>
-            <div class="row">
-              <button class="btn btn-outline btn-sm" type="button" data-action="llm-nodes-test-all">测试全部节点</button>
-              <button class="btn btn-primary btn-sm" type="button" data-action="llm-node-add">新增节点</button>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="llm-node-grid node-grid" data-llm-node-grid>
-              ${nodeCards || `<div class="muted small" data-llm-node-empty>还没有配置节点，点击「新增节点」创建第一个。</div>`}
-            </div>
-            <form data-form="settings-eval-default" class="llm-eval-default">
-              <label class="check-line">
-                <input type="checkbox" name="eval_default" ${state.settings.eval_default ? "checked" : ""}>
-                运行对齐时默认开启评估（幻觉检测 / AI 对齐匹配分）
-              </label>
-              <div class="small muted">每任务额外一次 LLM 调用；工作台可按次覆盖。</div>
-              <div class="row mt-3">
-                <button class="btn btn-outline btn-sm" type="submit">保存评估开关</button>
+      </section>`;
+  const expertFoldHtml = `
+    <section class="panel settings-expert" data-settings-expert>
+      <details class="settings-expert__details" ${settingsMode === "expert" ? "open" : ""}>
+        <summary class="settings-expert__summary">
+          <span class="settings-expert__summary-main">
+            <strong>专家模式</strong>
+            <span class="small muted">自动化规则、本地摄入 Token、扩展配对与节点分工</span>
+          </span>
+          <span class="badge ${settingsMode === "expert" ? "badge-green" : "badge-gray"}">${settingsMode === "expert" ? "已展开" : "默认收起"}</span>
+        </summary>
+        <div class="settings-expert__body">
+          <section class="settings-subpanel" data-automation-panel>
+            <div class="panel-head">
+              <div>
+                <h2>自动化规则</h2>
+                <p>导入前置拦截</p>
               </div>
-            </form>
-          </div>
-        </section>
-        <aside class="panel" data-automation-panel>
-          <div class="panel-head">
-            <div>
-              <h2>自动化规则</h2>
-              <p>导入前置拦截</p>
+              <button class="btn btn-outline btn-sm" type="button" data-action="automation-rule-add">新增规则</button>
             </div>
-            <button class="btn btn-outline btn-sm" type="button" data-action="automation-rule-add">新增规则</button>
-          </div>
-          <div data-automation-rules-panel>${ruleListHtml(state.automationRules)}</div>
-        </aside>
-      </div>`;
+            <div data-automation-rules-panel>${ruleListHtml(state.automationRules)}</div>
+          </section>
+          <section class="settings-subpanel" data-local-ingest-panel>
+            <div class="panel-head">
+              <div>
+                <h2>本地摄入 Token</h2>
+                <p>油猴脚本访问 /api/jobs/local-ingest 的密钥</p>
+              </div>
+              <button class="btn btn-outline btn-sm" type="button" data-action="reset-local-ingest-token">重置</button>
+            </div>
+            <div class="panel-body">
+              <div class="token-row">
+                <code class="token-value" data-local-ingest-token>${esc(localIngestTokenText)}</code>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="copy-local-ingest-token">复制</button>
+              </div>
+              <p class="small muted">首次启动自动生成；重置后旧 Token 立即失效，需同步更新油猴脚本配置。</p>
+            </div>
+          </section>
+          <section class="settings-subpanel" data-extension-status-panel>
+            <div class="panel-head">
+              <div>
+                <h2>扩展配对状态</h2>
+                <p>浏览器扩展 / 油猴脚本通过本地摄入 Token 入库</p>
+              </div>
+              <span class="badge ${ingestTokenReady ? "badge-green" : "badge-gray"}">${ingestTokenReady ? "Token 已生成" : "Token 未生成"}</span>
+            </div>
+            <div class="panel-body">
+              <p class="small muted">${ingestTokenReady ? "本地摄入 Token 已生成，扩展可携带该 Token 调用 /api/jobs/local-ingest；扩展/脚本版本由本机安装，本页不臆造。" : "尚未生成本地摄入 Token，扩展暂无可用的入库凭证。"}</p>
+            </div>
+          </section>
+          ${roleBindingsPanelHtml(
+            (state.roleBindings && state.roleBindings.roles) || [],
+            state.llmNodes,
+            (state.roleBindings && state.roleBindings.bindings) || {},
+          )}
+        </div>
+      </details>
+    </section>`;
   app.innerHTML = `
     <div class="view view-scroll settings-view">
       <div class="settings-head">
         <div>
-          <p>连接 AI 助手即可开始对齐${settingsMode === "expert" ? " · 维护者工具（按需展开）" : " · 其余选项按需展开"}</p>
+          <p>连接 AI 助手、配置节点与自动化规则</p>
         </div>
         <div class="settings-head-actions">
           <span class="status-line" data-settings-status-line>${settingsStatusLineHtml()}</span>
@@ -1073,9 +1127,19 @@ async function renderSettingsView(app) {
           <button class="btn btn-ghost btn-sm" type="button" data-action="reset-settings" title="把 AI 连接配置与分类词表恢复为默认值（不会动 LLM 节点与本地摄入 Token）">恢复默认设置</button>
         </div>
       </div>
-      ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
-      ${settingsMode === "expert" ? "" : `${balanceTierHtml(state.settingsStatus)}${settingsAuthCard}${settingsGuardrailHtml()}`}
-      ${settingsMode === "expert" ? "" : settingsMoreListHtml(settingsLoadFailed)}
+      <div class="settings-columns">
+        <div class="settings-col settings-col--left">
+          ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
+          ${balanceTierHtml(state.settingsStatus)}
+          ${localDataCardHtml(state.settingsStatus, state.settings)}
+          ${themePanelHtml(getThemeMode())}
+        </div>
+        <div class="settings-col settings-col--right">
+          ${settingsAuthCard}
+          ${expertFoldHtml}
+          ${settingsGuardrailHtml()}
+        </div>
+      </div>
     </div>`;
 
   /* S3：原来这里会在进设置页时自动 POST /api/llm/nodes/{id}/test 给「API 延迟」
@@ -1620,6 +1684,17 @@ const actions = {
     if (input) input.click();
   },
   "open-resume-archive": (button) => navigate("resume", button.dataset.id),
+  "set-current-resume": (button) => {
+    const resumeId = button.dataset.id;
+    if (!resumeId) return;
+    try {
+      localStorage.setItem("resualign.currentResumeId", resumeId);
+    } catch {
+      /* storage unavailable: current marker stays in this render only */
+    }
+    toast("已设为当前主简历", "success");
+    render();
+  },
   "back-resume-center": () => {
     window.location.hash = "#/resume/list";
   },
@@ -3333,6 +3408,12 @@ const actions = {
     await render();
   },
   "toggle-theme": () => toggleTheme(),
+  "set-theme-mode": (button) => {
+    const mode = button && button.dataset ? button.dataset.themeMode : "";
+    if (mode !== "light" && mode !== "dark" && mode !== "system") return;
+    setThemeMode(mode);
+    render();
+  },
   /* 网申结构化档案：生成 / 编辑（简历中心档案页侧栏卡）。 */
   "profile-extract": async (button) => {
     const resumeId = button.dataset.id;
