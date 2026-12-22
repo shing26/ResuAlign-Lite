@@ -33,7 +33,13 @@ import {
   renderMarkdown,
 } from "./format.js";
 import { icon } from "./icons.js";
-import { jobQuickCardHtml, longOpenBadge, syncRailToday } from "./graft.js";
+import {
+  jobQuickCardHtml,
+  longOpenBadge,
+  railTotalsFromKpi,
+  syncRailToday,
+  syncRailTodayTotals,
+} from "./graft.js";
 import {
   bindBoardDrag,
   bindRecommendedPanel,
@@ -2391,6 +2397,10 @@ export async function renderJobHall(app, options = {}) {
         vocabularyResult.ok ? vocabularyResult.value : null;
       hall.dashboard =
         dashboardResult.ok ? dashboardResult.value : null;
+      const railTotals = railTotalsFromKpi(
+        hall.dashboard && hall.dashboard.kpi,
+      );
+      if (railTotals) syncRailTodayTotals(railTotals);
       const kpiTotal = Number(
         hall.dashboard && hall.dashboard.kpi && hall.dashboard.kpi.jobs,
       );

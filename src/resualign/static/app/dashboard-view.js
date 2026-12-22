@@ -16,6 +16,7 @@ import {
   dashboardFunnelHtml,
   dashboardTodayPendingHtml,
   railTodayCounts,
+  railTotalsFromKpi,
   syncRailToday,
   todayAppliedHtml,
 } from "./graft.js";
@@ -351,8 +352,9 @@ export async function renderDashboard(container) {
     : `<tr><td colspan="4" class="recent-job--empty">暂无岗位动态</td></tr>`;
 
   syncRailFunnel(kpi);
-  syncRailToday(jobs);
-  const railCounts = railTodayCounts(jobs);
+  const railTotals = railTotalsFromKpi(kpi);
+  syncRailToday(jobs, new Date(), railTotals ? { totals: railTotals } : {});
+  const railCounts = railTotals || railTodayCounts(jobs);
 
   container.innerHTML = `
     <div class="view view-scroll dashboard-view">

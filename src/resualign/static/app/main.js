@@ -41,9 +41,11 @@ import {
   balanceTierHtml,
   deliveryGuardHtml,
   localDataCardHtml,
+  railTotalsFromKpi,
   settingsAuthCardHtml,
   settingsGuardrailHtml,
   syncRailToday,
+  syncRailTodayTotals,
   themePanelHtml,
 } from "./graft.js";
 import { renderDashboard } from "./dashboard-view.js";
@@ -329,7 +331,27 @@ function refreshJobsRailTotal(fallbackCount) {
  * 会自己调用 syncRailToday；简历中心 / 系统设置不拉岗位列表，这里补一次
  * summary 请求（同一接口，不新增后端字段），避免显示假 0。 */
 let railTodayFetch = null;
+let railTotalsFetch = null;
+
+/* 侧栏计数以全库口径为准：/api/dashboard.kpi 的 jobs/applied 等字段，
+ * 不再用 `/api/jobs?limit=500` 的截断列表推算。 */
+function refreshRailTotals() {
+  if (railTotalsFetch) return railTotalsFetch;
+  railTotalsFetch = api("/api/dashboard")
+    .then((data) => {
+      const totals = railTotalsFromKpi(data && data.kpi);
+      if (totals) syncRailTodayTotals(totals);
+      return totals;
+    })
+    .catch(() => null)
+    .finally(() => {
+      railTotalsFetch = null;
+    });
+  return railTotalsFetch;
+}
+
 function refreshRailToday() {
+  void refreshRailTotals();
   if (Array.isArray(state.jobs) && state.jobs.length) {
     syncRailToday(state.jobs);
     return;
@@ -496,6 +518,7 @@ async function render() {
   setActiveTab();
   refreshHeaderMeta();
   stopAllPolling();
+  void refreshRailTotals();
   const app = $("#app-router-view");
   const printNode = $("#print-root");
   if (printNode) printNode.innerHTML = "";
@@ -1987,8 +2010,19 @@ const actions = {
     render();
   },
   "show-add-job": () => {
-    $('[data-form="job-create"]').hidden = false;
-    $('[data-form="job-import"]').hidden = true;
+    const form = $('[data-form="job-create"]');
+    if (form) {
+      form.hidden = false;
+      const importForm = $('[data-form="job-import"]');
+      if (importForm) importForm.hidden = true;
+      form.scrollIntoView({ block: "center" });
+      return;
+    }
+    /* 非职位页没有挂载 `data-jobs-forms-mount`：先路由到职位页，等渲染钩子
+     * 挂好既有表单后再打开并滚动到表单，六页顶栏 `+` 均为同一套创建流程。 */
+    state.pendingAddJob = true;
+    if (state.route && state.route.name === "jobs") void render();
+    else navigate("jobs");
   },
   "cancel-add-job": () => {
     $('[data-form="job-create"]').hidden = true;
@@ -4860,6 +4894,16 @@ setCanvasRenderHook(async (app) => {
     const importForm = document.createElement("div");
     importForm.innerHTML = JOB_IMPORT_FORM_HTML.trim();
     formsMount.append(createForm.firstChild, importForm.firstChild);
+  }
+  if (state.pendingAddJob && formsMount) {
+    const createForm = formsMount.querySelector('[data-form="job-create"]');
+    if (createForm) {
+      createForm.hidden = false;
+      const importForm = formsMount.querySelector('[data-form="job-import"]');
+      if (importForm) importForm.hidden = true;
+      state.pendingAddJob = false;
+      createForm.scrollIntoView({ block: "center" });
+    }
   }
   const mount = app.querySelector("[data-jobs-batch-mount]");
   if (!mount || app.querySelector("[data-batch-wrap]")) return;

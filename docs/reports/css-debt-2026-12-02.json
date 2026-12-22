@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-12-22T22:28:11.542Z",
+  "generatedAt": "2026-12-22T23:51:55.275Z",
   "files": {
-    "stylesCssBytes": 388466,
-    "stylesCssGzipBytes": 75984,
+    "stylesCssBytes": 395007,
+    "stylesCssGzipBytes": 76578,
     "appJsFiles": 18
   },
   "css": {
-    "ruleBlocks": 2411,
+    "ruleBlocks": 2467,
     "atRuleBlocks": 176,
-    "selectorCount": 1898,
-    "duplicateSelectorCount": 154,
-    "duplicateSelectorGroups": 128,
+    "selectorCount": 1929,
+    "duplicateSelectorCount": 179,
+    "duplicateSelectorGroups": 152,
     "duplicateSelectorsTop20": [
       [
         ".topbar",
@@ -53,6 +53,10 @@
         3
       ],
       [
+        ".graft-version-card__actions",
+        3
+      ],
+      [
         ".llm-node-card",
         3
       ],
@@ -86,10 +90,6 @@
       ],
       [
         "#app-router-view",
-        3
-      ],
-      [
-        "body",
         3
       ]
     ],

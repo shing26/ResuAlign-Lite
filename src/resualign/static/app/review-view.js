@@ -4,7 +4,7 @@
    application_result），只做只读呈现。 */
 import { alignmentStatusLabel, api, esc, jobStatusLabel, state, toast } from "./events.js";
 import { APPLICATION_RESULT_LABELS } from "./format.js";
-import { syncRailToday } from "./graft.js";
+import { railTotalsFromStage, syncRailToday } from "./graft.js";
 
 function escAttr(value) {
   return esc(String(value ?? ""));
@@ -251,7 +251,8 @@ export async function renderReviewView(container) {
     );
     return;
   }
-  syncRailToday(jobs);
+  const stageTotals = railTotalsFromStage(payload && payload.stage_distribution);
+  syncRailToday(jobs, new Date(), stageTotals ? { totals: stageTotals } : {});
 
   const actions = payload.actions || {};
   const overdueCount = (actions.overdue_next_steps || []).length;

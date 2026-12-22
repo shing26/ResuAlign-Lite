@@ -238,10 +238,12 @@ async function renderResumeListView(app) {
             <div><h2>浏览器扩展回填</h2><span class="small muted">按网申档案填写表单</span></div>
             ${profileBadgeHtml(selectedProfile)}
           </div>
-          <p class="small muted">${selectedProfile ? "档案已生成，可在浏览器扩展中用于网申表单回填。" : "先生成网申档案，再在浏览器扩展中用于回填。"}</p>
-          <div class="row">
+          <div class="resume-rail-compact">
+            <p class="small muted">${selectedProfile ? "档案已生成，可在浏览器扩展中用于网申表单回填。" : "先生成网申档案，再在浏览器扩展中用于回填。"}</p>
+            <div class="row">
             ${selectedDetail ? `<button class="btn btn-outline btn-sm" type="button" data-action="${selectedProfile ? "profile-edit" : "profile-extract"}" data-id="${esc(selectedDetail.resume_id)}">${selectedProfile ? "编辑回填数据" : "生成回填数据"}</button>` : ""}
-            <a class="btn btn-ghost btn-sm" href="#/settings">扩展设置</a>
+              <a class="btn btn-ghost btn-sm" href="#/settings">扩展设置</a>
+            </div>
           </div>
         </section>
         <section class="panel resume-side-panel" data-resume-userscript-panel>
@@ -249,8 +251,10 @@ async function renderResumeListView(app) {
             <div><h2>油猴采集</h2><span class="small muted">JD 一键写入本地职位库</span></div>
             <span class="badge badge-gray">本地</span>
           </div>
-          <p class="small muted">油猴脚本通过本地摄入 Token 将岗位 JD 写入职位库；Token 在系统设置中管理。</p>
-          <a class="btn btn-outline btn-sm" href="#/settings">查看采集 Token</a>
+          <div class="resume-rail-compact">
+            <p class="small muted">油猴脚本通过本地摄入 Token 将岗位 JD 写入职位库；Token 在系统设置中管理。</p>
+            <a class="btn btn-outline btn-sm" href="#/settings">查看采集 Token</a>
+          </div>
         </section>
       </aside>
     </div>`;
@@ -540,8 +544,10 @@ function profileBadgeHtml(profile) {
 function resumeProfileHtml(resumeId, profile) {
   if (!profile) {
     return `
-      <p class="small muted">抽取姓名/教育/经历等原子字段，供浏览器回填扩展一键填网申表单。</p>
-      <button class="btn btn-outline btn-sm" type="button" data-action="profile-extract" data-id="${esc(resumeId)}">生成档案</button>`;
+      <div class="resume-rail-compact">
+        <p class="small muted">抽取姓名/教育/经历等原子字段，供浏览器回填扩展一键填网申表单。</p>
+        <button class="btn btn-outline btn-sm" type="button" data-action="profile-extract" data-id="${esc(resumeId)}">生成档案</button>
+      </div>`;
   }
   const data = profile.data || {};
   const basic = data.basic || {};

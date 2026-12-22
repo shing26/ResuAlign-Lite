@@ -220,6 +220,57 @@ export function railTodayCounts(jobs, now = new Date()) {
   return { applied, draft };
 }
 
+/* 全库口径的侧栏计数：来自 /api/dashboard.kpi（jobs / applied / 其余终态）
+ * 或 /api/review.stage_distribution，不用被 limit 截断的岗位列表推算。 */
+export function railTotalsFromKpi(kpi = {}) {
+  const source = kpi && typeof kpi === "object" ? kpi : {};
+  const jobs = Number(source.jobs);
+  const applied = Number(source.applied);
+  if (!Number.isFinite(jobs) || !Number.isFinite(applied)) return null;
+  const others = ["interview", "offer", "declined"].reduce((sum, key) => {
+    const value = Number(source[key]);
+    return sum + (Number.isFinite(value) ? value : 0);
+  }, 0);
+  return {
+    applied: Math.max(0, Math.round(applied)),
+    draft: Math.max(0, Math.round(jobs - applied - others)),
+  };
+}
+
+export function railTotalsFromStage(stage = {}) {
+  const source = stage && typeof stage === "object" ? stage : {};
+  const applied = Number(source.applied);
+  const draft = Number(source.draft);
+  if (!Number.isFinite(applied) || !Number.isFinite(draft)) return null;
+  return {
+    applied: Math.max(0, Math.round(applied)),
+    draft: Math.max(0, Math.round(draft)),
+  };
+}
+
+let railTotals = null;
+
+function applyRailTotals(totals) {
+  const root = document.querySelector("[data-rail-today]");
+  if (!root) return;
+  const applied = root.querySelector("[data-rail-today-applied]");
+  const draft = root.querySelector("[data-rail-today-draft]");
+  if (applied) applied.textContent = String(totals.applied);
+  if (draft) draft.textContent = String(totals.draft);
+}
+
+export function syncRailTodayTotals(totals) {
+  if (!totals) return;
+  const applied = Number(totals.applied);
+  const draft = Number(totals.draft);
+  if (!Number.isFinite(applied) || !Number.isFinite(draft)) return;
+  railTotals = {
+    applied: Math.max(0, Math.round(applied)),
+    draft: Math.max(0, Math.round(draft)),
+  };
+  applyRailTotals(railTotals);
+}
+
 export function railQuickJobsHtml(jobs = [], limit = 3) {
   return safeList(jobs)
     .filter((job) => {
@@ -291,11 +342,9 @@ export function dashboardFunnelHtml(funnel = {}) {
 export function syncRailToday(jobs = [], now = new Date(), options = {}) {
   const root = document.querySelector("[data-rail-today]");
   if (!root) return;
-  const counts = railTodayCounts(jobs, now);
-  const applied = root.querySelector("[data-rail-today-applied]");
-  const draft = root.querySelector("[data-rail-today-draft]");
-  if (applied) applied.textContent = String(counts.applied);
-  if (draft) draft.textContent = String(counts.draft);
+  if (options && options.totals) syncRailTodayTotals(options.totals);
+  const counts = railTotals || railTodayCounts(jobs, now);
+  applyRailTotals(counts);
   const showQuick = Boolean(options && options.quick);
   const quick = document.querySelector("[data-rail-quick-jobs]");
   const list = document.querySelector("[data-rail-quick-list]");
