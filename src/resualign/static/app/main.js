@@ -307,7 +307,19 @@ function refreshJobsRailCount(count) {
   badge.title = `职位库共 ${total} 个岗位`;
 }
 
-let jobsRailTotalFetch = null;
+/* 每次路由渲染只需要一份 /api/dashboard：顶栏岗位总数与侧栏「今日投递」
+ * 全库计数共用同一个在飞请求，避免重复拉取拖慢看板延迟重绘。 */
+let dashboardFetch = null;
+
+function fetchDashboard() {
+  if (dashboardFetch) return dashboardFetch;
+  dashboardFetch = api("/api/dashboard")
+    .catch(() => null)
+    .finally(() => {
+      dashboardFetch = null;
+    });
+  return dashboardFetch;
+}
 
 /* J10：总数的唯一来源 = /api/dashboard 的 kpi.jobs（后端对整库计数，一次只读
  * 请求）。刻意不为了这个数字把 header 选择器的列表拉到 500 条：那会让每次路由
@@ -315,39 +327,25 @@ let jobsRailTotalFetch = null;
  * 拿不到总数时退回列表长度 —— 宁可显示一个下限，也不要显示一个看起来精确的
  * 错数；请求失败不弹 toast：侧栏数字不该在别的页面上抢错误提示的位置。 */
 function refreshJobsRailTotal(fallbackCount) {
-  if (jobsRailTotalFetch) return;
-  jobsRailTotalFetch = api("/api/dashboard")
-    .then((data) => {
-      const total = Number(data && data.kpi && data.kpi.jobs);
-      refreshJobsRailCount(Number.isFinite(total) ? total : fallbackCount);
-    })
-    .catch(() => refreshJobsRailCount(fallbackCount))
-    .finally(() => {
-      jobsRailTotalFetch = null;
-    });
+  void fetchDashboard().then((data) => {
+    const total = Number(data && data.kpi && data.kpi.jobs);
+    refreshJobsRailCount(Number.isFinite(total) ? total : fallbackCount);
+  });
 }
 
 /* 侧栏「今日投递」卡在六个页面都要显示真实统计。各业务视图拿到岗位列表后
  * 会自己调用 syncRailToday；简历中心 / 系统设置不拉岗位列表，这里补一次
  * summary 请求（同一接口，不新增后端字段），避免显示假 0。 */
 let railTodayFetch = null;
-let railTotalsFetch = null;
 
 /* 侧栏计数以全库口径为准：/api/dashboard.kpi 的 jobs/applied 等字段，
  * 不再用 `/api/jobs?limit=500` 的截断列表推算。 */
 function refreshRailTotals() {
-  if (railTotalsFetch) return railTotalsFetch;
-  railTotalsFetch = api("/api/dashboard")
-    .then((data) => {
-      const totals = railTotalsFromKpi(data && data.kpi);
-      if (totals) syncRailTodayTotals(totals);
-      return totals;
-    })
-    .catch(() => null)
-    .finally(() => {
-      railTotalsFetch = null;
-    });
-  return railTotalsFetch;
+  return fetchDashboard().then((data) => {
+    const totals = railTotalsFromKpi(data && data.kpi);
+    if (totals) syncRailTodayTotals(totals);
+    return totals;
+  });
 }
 
 function refreshRailToday() {

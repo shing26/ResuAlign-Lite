@@ -1381,7 +1381,18 @@ function boardColumnsHtml(visible) {
 function paintBoard(visible) {
   const mount = hall.root.querySelector("[data-jh-board]");
   if (!mount) return;
+  const openMenus = new Set();
+  mount.querySelectorAll("details.board-more[open]").forEach((details) => {
+    const card = details.closest("[data-job-id]");
+    if (card) openMenus.add(card.dataset.jobId);
+  });
   mount.innerHTML = boardColumnsHtml(visible);
+  if (openMenus.size) {
+    mount.querySelectorAll("details.board-more").forEach((details) => {
+      const card = details.closest("[data-job-id]");
+      if (card && openMenus.has(card.dataset.jobId)) details.open = true;
+    });
+  }
   bindBoardDrag(hall.root, () => renderShell());
 }
 
