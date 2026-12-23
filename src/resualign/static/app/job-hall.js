@@ -33,7 +33,13 @@ import {
   renderMarkdown,
 } from "./format.js";
 import { icon } from "./icons.js";
-import { jobQuickCardHtml, longOpenBadge } from "./graft.js";
+import {
+  jobQuickCardHtml,
+  longOpenBadge,
+  railTotalsFromKpi,
+  syncRailToday,
+  syncRailTodayTotals,
+} from "./graft.js";
 import {
   bindBoardDrag,
   bindRecommendedPanel,
@@ -574,6 +580,10 @@ function shellHtml() {
               <span class="jh-menu__narrow">${icon("file-text", 16)}</span>
             </summary>
             <div class="jh-menu__body">
+              <button type="button" data-action="preanalyze-pending">批量预分析</button>
+              <button type="button" data-action="batch-align-pending" data-batch-align>批量对齐</button>
+              <button type="button" data-recommended-toggle>按简历推荐</button>
+              <div class="jh-menu__sep" aria-hidden="true"></div>
               <button type="button" data-action="show-import">批量导入</button>
               <button type="button" data-action="export-jobs-csv">导出 CSV（批量）</button>
               <button type="button" data-action="export-jobs-backup">整库备份</button>
@@ -628,10 +638,13 @@ function shellHtml() {
     ${isBoard ? "" : advanceLanesHtml()}
     <div data-jh-lanenote>${advanceNoteHtml(0)}</div>
 
-    <section class="jh-progress" aria-label="求职进度概览">
-      <div class="jh-metrics" data-jh-metrics></div>
-      <div class="jh-progress__foot" data-jh-progress-foot></div>
-    </section>
+    <details class="jh-stats-more" data-jh-stats-more>
+      <summary>全库统计 · 查看转化与本周跟进</summary>
+      <section class="jh-progress" aria-label="求职进度概览">
+        <div class="jh-metrics" data-jh-metrics></div>
+        <div class="jh-progress__foot" data-jh-progress-foot></div>
+      </section>
+    </details>
 
     <div class="jh-workspace${isBoard ? " is-board" : isTrack ? " is-track" : ""}">
       <details class="jh-filters" ${filtersOpen ? "open" : ""} data-jh-filters>
@@ -1368,7 +1381,18 @@ function boardColumnsHtml(visible) {
 function paintBoard(visible) {
   const mount = hall.root.querySelector("[data-jh-board]");
   if (!mount) return;
+  const openMenus = new Set();
+  mount.querySelectorAll("details.board-more[open]").forEach((details) => {
+    const card = details.closest("[data-job-id]");
+    if (card) openMenus.add(card.dataset.jobId);
+  });
   mount.innerHTML = boardColumnsHtml(visible);
+  if (openMenus.size) {
+    mount.querySelectorAll("details.board-more").forEach((details) => {
+      const card = details.closest("[data-job-id]");
+      if (card && openMenus.has(card.dataset.jobId)) details.open = true;
+    });
+  }
   bindBoardDrag(hall.root, () => renderShell());
 }
 
@@ -2264,6 +2288,7 @@ async function applyFilterQuery({ force = false } = {}) {
   if (isLibraryPage) {
     hall.jobs = Array.isArray(rows) ? rows : [];
     state.jobs = hall.jobs;
+    syncRailToday(hall.jobs, new Date(), { quick: true });
     hall.jobsQuery = signature;
     hall.laneJobs = null;
     hall.laneQuery = null;
@@ -2344,6 +2369,7 @@ export async function renderJobHall(app, options = {}) {
    * map to the same signature can reuse it instead of refetching. */
   hall.jobsQuery = serverQuerySignature("");
   state.jobs = hall.jobs;
+  syncRailToday(hall.jobs, new Date(), { quick: true });
   hall.vocabulary = null;
   hall.dashboard = null;
   hall.total = hall.jobs.length;
@@ -2382,6 +2408,10 @@ export async function renderJobHall(app, options = {}) {
         vocabularyResult.ok ? vocabularyResult.value : null;
       hall.dashboard =
         dashboardResult.ok ? dashboardResult.value : null;
+      const railTotals = railTotalsFromKpi(
+        hall.dashboard && hall.dashboard.kpi,
+      );
+      if (railTotals) syncRailTodayTotals(railTotals);
       const kpiTotal = Number(
         hall.dashboard && hall.dashboard.kpi && hall.dashboard.kpi.jobs,
       );

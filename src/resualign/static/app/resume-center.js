@@ -80,40 +80,88 @@ function resumeAtsBadgeHtml(resume) {
 async function renderResumeListView(app) {
   state.resumes = await api("/api/master-resumes");
   const hasResumes = state.resumes.length > 0;
+  let preferredResumeId = "";
+  try {
+    preferredResumeId = String(
+      localStorage.getItem("resualign.currentResumeId") || "",
+    );
+  } catch {
+    preferredResumeId = "";
+  }
+  const selectedResume =
+    state.resumes.find(
+      (resume) => resume.resume_id === preferredResumeId,
+    ) ||
+    state.resumes.find(
+      (resume) =>
+        state.route &&
+        state.route.resumeId &&
+        state.route.resumeId !== RESUME_LIST_SENTINEL &&
+        resume.resume_id === state.route.resumeId,
+    ) ||
+    state.resumes.find((resume) => resume.in_use) ||
+    state.resumes[0] ||
+    null;
+  let selectedDetail = selectedResume;
+  if (selectedResume && selectedResume.resume_id) {
+    try {
+      selectedDetail = await api(
+        `/api/master-resumes/${encodeURIComponent(selectedResume.resume_id)}`,
+      );
+    } catch {
+      selectedDetail = selectedResume;
+    }
+  }
+  const currentId = selectedResume ? selectedResume.resume_id : "";
   const cards = state.resumes
     .map((resume) => {
-      /* 预览文案末尾自带「（全文约 N 字）」（format.js resumeListPreview）；
-       * 字数已经提到元信息行，这里去掉重复后缀，免得一张卡出现两个字数口径。 */
-      const preview = String(resumeListPreview(resume.content)).replace(
-        /（全文约 [\d,]+ 字）$/,
-        "",
-      );
+      const isSelected = resume.resume_id === currentId;
       return `
-      <div class="card resume-card card-base card-hover-soft" data-resume-card data-resume-id="${resume.resume_id}" title="打开详情">
-        <div class="card-head">
-          <div>
-            <div class="card-title">${esc(resume.title)}${resume.in_use ? '<span class="badge badge-green" data-resume-in-use title="至少一个岗位的对齐钉住了这份简历">使用中</span>' : ""}</div>
-            <div class="card-meta" data-resume-card-meta>更新于 ${formatDate(resume.updated_at)} · 当前 v${resume.current_version} · <span data-resume-chars>${resumeCharsLabel(resume.content)}</span></div>
-          </div>
+      <div class="card resume-card resume-pick-card${isSelected ? " is-selected" : ""}" data-resume-card data-resume-id="${esc(resume.resume_id)}">
+        <button class="resume-pick-card__main" type="button" data-action="open-resume-archive" data-id="${esc(resume.resume_id)}">
+          <span class="card-title">${esc(resume.title)}</span>
+          <span class="card-meta" data-resume-card-meta>v${esc(resume.current_version)} · ${esc(formatDate(resume.updated_at))} · <span data-resume-chars>${esc(resumeCharsLabel(resume.content))}</span></span>
+        </button>
+        <div class="resume-pick-card__tags">
+          ${isSelected ? '<span class="badge badge-green" data-resume-in-use>当前</span>' : resume.in_use ? '<span class="badge badge-blue" data-resume-in-use>使用中</span>' : ""}
           ${resumeAtsBadgeHtml(resume)}
         </div>
-        <p class="small muted" data-resume-preview title="打开详情阅读全文">${esc(preview)}</p>
-        <div class="row mt-3">
-          <button class="btn btn-primary btn-sm" type="button" data-action="open-resume-archive" data-id="${resume.resume_id}">打开详情</button>
-          <button class="btn btn-outline btn-sm" type="button" data-action="open-resume-archive" data-id="${resume.resume_id}" data-resume-focus="diagnosis">去看诊断</button>
-          <!-- 编辑/删除降权到 kebab：列表的主要任务是「选哪份」，破坏性动作
-               不该和主操作同权重；二次确认仍在 main.js 的 delete-resume 里。 -->
-          <details class="board-more" data-resume-card-more>
-            <summary class="board-more__trigger" aria-label="更多操作" title="更多操作">${icon("more-horizontal", 20)}</summary>
-            <div class="board-more__menu">
-              <button class="btn btn-ghost btn-sm" type="button" data-action="edit-resume" data-id="${resume.resume_id}">编辑</button>
-              <button class="btn btn-danger btn-sm" type="button" data-action="delete-resume" data-id="${resume.resume_id}">删除</button>
-            </div>
-          </details>
-        </div>
+        <details class="board-more resume-pick-card__more" data-resume-card-more>
+          <summary class="board-more__trigger" aria-label="更多操作" title="更多操作">${icon("more-horizontal", 20)}</summary>
+          <div class="board-more__menu">
+            <button class="btn btn-ghost btn-sm" type="button" data-action="edit-resume" data-id="${resume.resume_id}">编辑</button>
+            <button class="btn btn-danger btn-sm" type="button" data-action="delete-resume" data-id="${resume.resume_id}">删除</button>
+          </div>
+        </details>
       </div>`;
     })
     .join("");
+
+  const selectedDiagnosis =
+    (selectedDetail && selectedDetail.latest_diagnosis) || null;
+  const selectedProfile =
+    selectedDetail && selectedDetail.profile ? selectedDetail.profile : null;
+  const versions =
+    selectedDetail && Array.isArray(selectedDetail.versions)
+      ? selectedDetail.versions
+      : [];
+  const selectedPreview = selectedDetail
+    ? String(selectedDetail.content || "")
+    : "";
+  const selectedAts = selectedDiagnosis
+    ? atsHealthCardHtml(selectedDiagnosis)
+    : atsHealthCardHtml(null);
+  const selectedProfileHtml = selectedDetail
+    ? resumeProfileHtml(selectedDetail.resume_id, selectedProfile)
+    : '<p class="small muted">从左侧选择一份简历后查看网申档案。</p>';
+  const timeline =
+    selectedDetail && versions.length
+      ? versionTimelineHtml(
+          versions,
+          selectedDetail.current_version,
+          selectedDetail.resume_id,
+        )
+      : `<p class="small muted" data-resume-timeline-empty>${selectedDetail ? "尚无版本历史；首次编辑保存后会出现在这里。" : "选择一份简历查看版本时间线。"}</p>`;
 
   app.innerHTML = `
     <div class="page-header page-header--resume">
@@ -128,12 +176,87 @@ async function renderResumeListView(app) {
       </div>
     </div>
     ${versionLibraryHtml(state.resumes)}
-    <div id="resume-list" class="card-list motion-stagger">${hasResumes ? cards : `
-      <div class="panel panel-card empty-state">
-        <div class="big">还没有主简历</div>
-        <div>先创建一份主简历，工作台才能生成对齐版本。</div>
-        <div class="actions"><button class="btn btn-primary" data-action="new-resume">新建主简历</button></div>
-      </div>`}
+    <div class="resume-center-grid" data-resume-center-grid>
+      <aside class="panel resume-side-panel resume-list-panel" id="resume-list">
+        <div class="resume-side-panel__head">
+          <div><h2>简历列表</h2><span class="small muted">${state.resumes.length} 份 · 选择后中间预览</span></div>
+          <button class="btn btn-outline btn-sm" type="button" data-action="new-resume">＋ 新建</button>
+        </div>
+        <div class="resume-pick-list motion-stagger">
+          ${hasResumes ? cards : `
+            <div class="empty-state resume-pick-empty">
+              <div class="big">还没有主简历</div>
+              <div>先创建一份主简历，工作台才能生成对齐版本。</div>
+              <div class="actions"><button class="btn btn-primary" data-action="new-resume">新建主简历</button></div>
+            </div>`}
+        </div>
+        <button class="resume-import-drop" type="button" data-action="upload-resume">
+          <strong>拖入 / 上传解析简历</strong>
+          <span>PDF / DOCX / TXT · 解析后先预览再入库</span>
+        </button>
+      </aside>
+      <section class="panel resume-main-panel" data-resume-main-panel>
+        <div class="resume-side-panel__head">
+          <div>
+            <h2>${selectedDetail ? esc(selectedDetail.title) : "主简历详情"}</h2>
+            <span class="small muted">${selectedDetail ? `当前 v${esc(selectedDetail.current_version)} · 更新于 ${esc(formatDate(selectedDetail.updated_at))}` : "暂无可预览简历"}</span>
+          </div>
+          <div class="row">
+            ${selectedDetail ? `<button class="btn btn-primary btn-sm" type="button" data-action="open-resume-archive" data-id="${esc(selectedDetail.resume_id)}">打开详情</button>` : ""}
+            ${selectedDetail ? `<button class="btn btn-outline btn-sm" type="button" data-action="export-resume-md" data-id="${esc(selectedDetail.resume_id)}">导出 Markdown</button>` : ""}
+          </div>
+        </div>
+        <div class="resume-main-panel__body">
+          <div class="resume-doc resume-doc--center" data-resume-main-preview>
+            ${selectedPreview ? renderMarkdown(selectedPreview) : '<p class="small muted">尚未选择简历。</p>'}
+          </div>
+          <section class="resume-inline-timeline" data-resume-inline-timeline>
+            <div class="resume-side-panel__head">
+              <div><h3>版本时间线</h3><span class="small muted">${versions.length ? `共 ${versions.length} 个版本` : "尚无记录"}</span></div>
+            </div>
+            ${timeline}
+          </section>
+        </div>
+      </section>
+      <aside class="resume-right-rail">
+        <section class="panel resume-side-panel" data-resume-ats-panel>
+          <div class="resume-side-panel__head">
+            <div><h2>ATS 诊断</h2><span class="small muted">${selectedDiagnosis ? "当前诊断结果" : "尚未诊断"}</span></div>
+            ${selectedDetail ? `<button class="btn btn-outline btn-sm" type="button" data-action="diagnose-resume" data-id="${esc(selectedDetail.resume_id)}">${selectedDiagnosis ? "重新诊断" : "开始诊断"}</button>` : ""}
+          </div>
+          <div data-ats-health-mount>${selectedAts}</div>
+        </section>
+        <section class="panel resume-side-panel" data-resume-profile-panel>
+          <div class="resume-side-panel__head">
+            <div><h2>网申档案</h2><span class="small muted">浏览器回填数据源</span></div>
+            ${profileBadgeHtml(selectedProfile)}
+          </div>
+          ${selectedProfileHtml}
+        </section>
+        <section class="panel resume-side-panel" data-resume-extension-panel>
+          <div class="resume-side-panel__head">
+            <div><h2>浏览器扩展回填</h2><span class="small muted">按网申档案填写表单</span></div>
+            ${profileBadgeHtml(selectedProfile)}
+          </div>
+          <div class="resume-rail-compact">
+            <p class="small muted">${selectedProfile ? "档案已生成，可在浏览器扩展中用于网申表单回填。" : "先生成网申档案，再在浏览器扩展中用于回填。"}</p>
+            <div class="row">
+            ${selectedDetail ? `<button class="btn btn-outline btn-sm" type="button" data-action="${selectedProfile ? "profile-edit" : "profile-extract"}" data-id="${esc(selectedDetail.resume_id)}">${selectedProfile ? "编辑回填数据" : "生成回填数据"}</button>` : ""}
+              <a class="btn btn-ghost btn-sm" href="#/settings">扩展设置</a>
+            </div>
+          </div>
+        </section>
+        <section class="panel resume-side-panel" data-resume-userscript-panel>
+          <div class="resume-side-panel__head">
+            <div><h2>油猴采集</h2><span class="small muted">JD 一键写入本地职位库</span></div>
+            <span class="badge badge-gray">本地</span>
+          </div>
+          <div class="resume-rail-compact">
+            <p class="small muted">油猴脚本通过本地摄入 Token 将岗位 JD 写入职位库；Token 在系统设置中管理。</p>
+            <a class="btn btn-outline btn-sm" href="#/settings">查看采集 Token</a>
+          </div>
+        </section>
+      </aside>
     </div>`;
 }
 
@@ -421,8 +544,10 @@ function profileBadgeHtml(profile) {
 function resumeProfileHtml(resumeId, profile) {
   if (!profile) {
     return `
-      <p class="small muted">抽取姓名/教育/经历等原子字段，供浏览器回填扩展一键填网申表单。</p>
-      <button class="btn btn-outline btn-sm" type="button" data-action="profile-extract" data-id="${esc(resumeId)}">生成档案</button>`;
+      <div class="resume-rail-compact">
+        <p class="small muted">抽取姓名/教育/经历等原子字段，供浏览器回填扩展一键填网申表单。</p>
+        <button class="btn btn-outline btn-sm" type="button" data-action="profile-extract" data-id="${esc(resumeId)}">生成档案</button>
+      </div>`;
   }
   const data = profile.data || {};
   const basic = data.basic || {};

@@ -12,7 +12,14 @@ import {
   skillGapHtml,
 } from "./format.js";
 import { icon } from "./icons.js";
-import { todayAppliedHtml } from "./graft.js";
+import {
+  dashboardFunnelHtml,
+  dashboardTodayPendingHtml,
+  railTodayCounts,
+  railTotalsFromKpi,
+  syncRailToday,
+  todayAppliedHtml,
+} from "./graft.js";
 
 function escAttr(value) {
   return esc(String(value ?? ""));
@@ -294,7 +301,10 @@ export async function renderDashboard(container) {
     ...gap,
     skill: shortenGapPhrase(gap.skill || "未命名技能"),
   }));
-  const gapHtml = skillGapHtml(normalizedGaps, undefined, { variant: "table" });
+  /* 首屏只列需求最高的 2 项，避免右栏把「今日待投」挤出 1280x800；
+   * 总数在下方说明，未删任何数据。 */
+  const topGaps = normalizedGaps.slice(0, 2);
+  const gapHtml = skillGapHtml(topGaps, undefined, { variant: "table" });
   /* D6（2026-10-22 审计）：原「技能缺口」只给全库需求频次，既不说「我缺什么」
    * 也不给下一步（接口契约只有 {skill,count}，前端拿不到 covered 字段）。
    * 短期纯前端方案：改叫「岗位高频技能」（数据确实来自全库岗位画像），
@@ -305,7 +315,7 @@ export async function renderDashboard(container) {
       : "#/workspace";
   /* gapHtml 自带 data-skill-gaps，外层保留同名容器（事件委托/测试都认它）。
    * 无数据时 format.js 返回纯文本空态，用非 flush 的 panel-body 才有内边距。 */
-  const gapPanelClass = normalizedGaps.length
+  const gapPanelClass = topGaps.length
     ? "panel-body panel-body--flush skill-gap-panel"
     : "panel-body skill-gap-panel";
 
@@ -342,12 +352,15 @@ export async function renderDashboard(container) {
     : `<tr><td colspan="4" class="recent-job--empty">暂无岗位动态</td></tr>`;
 
   syncRailFunnel(kpi);
+  const railTotals = railTotalsFromKpi(kpi);
+  syncRailToday(jobs, new Date(), railTotals ? { totals: railTotals } : {});
+  const railCounts = railTotals || railTodayCounts(jobs);
 
   container.innerHTML = `
     <div class="view view-scroll dashboard-view">
       ${emptyGuide}
-      <section class="panel dashboard-panel" data-dashboard-funnel></section>
-      <div class="metric-strip dashboard-strip" data-dashboard-kpis>${kpiCards}${todayAppliedHtml(jobs)}</div>
+      <div class="metric-strip dashboard-strip" data-dashboard-kpis>${kpiCards}</div>
+      <section class="panel dashboard-panel dashboard-funnel" data-dashboard-funnel></section>
       <div class="dash-grid">
         <section class="panel dashboard-panel main-pane">
           <div class="panel-head">
@@ -386,18 +399,36 @@ export async function renderDashboard(container) {
             </div>
           </div>
         </section>
-        <aside class="panel dashboard-panel aux-pane is-deemphasized" data-graft-skill-deemphasis>
-          <div class="panel-head">
-            <div>
-              <h2>岗位高频技能</h2>
-              <p>${escAttr(jobsTotal)} 个岗位里被要求最多的硬技能</p>
+        <div class="dashboard-side">
+          <aside class="panel dashboard-panel aux-pane is-deemphasized" data-graft-skill-deemphasis>
+            <div class="panel-head">
+              <div>
+                <h2>岗位高频技能</h2>
+                <p>${escAttr(jobsTotal)} 个岗位里被要求最多的硬技能</p>
+              </div>
             </div>
-          </div>
-          <div class="${gapPanelClass}" data-skill-gaps>${gapHtml}</div>
-          <div class="panel-body">
-            <a class="btn btn-secondary btn-sm" href="${escAttr(skillCtaHref)}" data-skill-gap-cta>拿主简历对比一次 →</a>
-          </div>
-        </aside>
+            <div class="${gapPanelClass}" data-skill-gaps>${gapHtml}</div>
+            <div class="panel-body">
+              <div class="dashboard-skills-foot">
+                ${normalizedGaps.length > topGaps.length ? `<p class="small muted">共 ${escAttr(normalizedGaps.length)} 项，显示需求前 ${escAttr(topGaps.length)} 项</p>` : "<span></span>"}
+                <a class="btn btn-secondary btn-sm" href="${escAttr(skillCtaHref)}" data-skill-gap-cta>拿主简历对比一次 →</a>
+              </div>
+            </div>
+          </aside>
+          <section class="panel dashboard-panel dashboard-pending" data-dashboard-today-pending>
+            <div class="panel-head">
+              <div>
+                <h2>今日待投</h2>
+                <p>${escAttr(railCounts.draft)} 个待推进岗位，按最近更新排序</p>
+              </div>
+              <a class="link" href="#/jobs?status=draft">去职位 →</a>
+            </div>
+            <div class="panel-body">
+              ${dashboardTodayPendingHtml(jobs, quick, 3)}
+              <div class="dashboard-pending__applied">${todayAppliedHtml(jobs)}</div>
+            </div>
+          </section>
+        </div>
       </div>
     </div>`;
   loadDashboardFunnel(container).catch(() => {});
@@ -410,7 +441,7 @@ async function loadDashboardFunnel(container) {
   mount.innerHTML = '<div class="panel-body"><p class="small muted">正在加载投递漏斗…</p></div>';
   try {
     const funnel = await api("/api/analytics/application-funnel");
-    mount.innerHTML = funnelHtml(funnel);
+    mount.innerHTML = dashboardFunnelHtml(funnel);
   } catch (error) {
     mount.innerHTML = '<div class="panel-body"><p class="small muted">投递漏斗加载失败。</p></div>';
   }

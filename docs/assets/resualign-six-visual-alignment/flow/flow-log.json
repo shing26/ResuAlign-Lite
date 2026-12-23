@@ -1,0 +1,291 @@
+[
+  {
+    "at": "2026-12-23T05:18:25",
+    "event": "resume_selected",
+    "status": 200,
+    "resume_id": "134ebf1e78c844fc94c33ad255bc4f74",
+    "resume_count": 7
+  },
+  {
+    "at": "2026-12-23T05:18:33",
+    "event": "import_jd",
+    "status": 201,
+    "response_keys": [
+      "alignment_error",
+      "alignment_reason",
+      "alignment_status",
+      "analysis_ready",
+      "application_result",
+      "applied_at",
+      "classification_pending",
+      "company",
+      "created_at",
+      "custom_prompt",
+      "deadline",
+      "diffs",
+      "draft",
+      "eval_score",
+      "final_draft",
+      "final_draft_updated_at",
+      "final_draft_version",
+      "gap_report",
+      "generated_at",
+      "has_gap",
+      "interview_stage",
+      "invalid_diffs",
+      "jd_profile",
+      "jd_text",
+      "job_function",
+      "job_id",
+      "last_alignment_error",
+      "location",
+      "match_reason",
+      "match_score",
+      "match_score_detail",
+      "match_stale",
+      "match_updated_at",
+      "model",
+      "next_step",
+      "next_step_due_at",
+      "notes",
+      "offer_at",
+      "posting_date",
+      "prompt_version",
+      "rejected_at",
+      "rejected_diff_ids",
+      "salary_currency",
+      "salary_max",
+      "salary_min",
+      "seniority",
+      "source_type",
+      "source_url",
+      "status",
+      "status_canonical",
+      "status_label",
+      "tailor_focus",
+      "tailor_granularity",
+      "tech_tags",
+      "tenant_id",
+      "title",
+      "updated_at",
+      "usable_diffs",
+      "workbench_job_id",
+      "workbench_resume_id"
+    ]
+  },
+  {
+    "at": "2026-12-23T05:18:33",
+    "event": "import_jd_job",
+    "job_id": "c5dba44dd37b4b439f87f132ac10feba",
+    "title": "视觉对齐主流程回归-2026-12-23"
+  },
+  {
+    "at": "2026-12-23T05:18:33",
+    "event": "pre_guard_state",
+    "status": 200,
+    "job_id": "c5dba44dd37b4b439f87f132ac10feba",
+    "final_draft_version": 0,
+    "status_value": "draft",
+    "snapshots_expected": 0
+  },
+  {
+    "at": "2026-12-23T05:18:39",
+    "event": "start_alignment",
+    "status": 202,
+    "response": {
+      "job_id": "3e818af2e114471fa369bed6309b4c57",
+      "status": "queued",
+      "workbench": true
+    }
+  },
+  {
+    "at": "2026-12-23T05:18:39",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "jd_analysis",
+    "elapsed_seconds": 0.3
+  },
+  {
+    "at": "2026-12-23T05:18:49",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "jd_analysis",
+    "elapsed_seconds": 10.5
+  },
+  {
+    "at": "2026-12-23T05:19:00",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "jd_analysis",
+    "elapsed_seconds": 20.8
+  },
+  {
+    "at": "2026-12-23T05:19:10",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 31.1
+  },
+  {
+    "at": "2026-12-23T05:19:20",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 41.5
+  },
+  {
+    "at": "2026-12-23T05:19:31",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 51.8
+  },
+  {
+    "at": "2026-12-23T05:19:41",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 62.1
+  },
+  {
+    "at": "2026-12-23T05:19:51",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 72.4
+  },
+  {
+    "at": "2026-12-23T05:20:01",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 82.7
+  },
+  {
+    "at": "2026-12-23T05:20:12",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "tailoring",
+    "elapsed_seconds": 93.0
+  },
+  {
+    "at": "2026-12-23T05:20:22",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "running",
+    "stage": "evaluation",
+    "elapsed_seconds": 103.3
+  },
+  {
+    "at": "2026-12-23T05:20:32",
+    "event": "alignment_poll",
+    "http": 200,
+    "analysis_id": "3e818af2e114471fa369bed6309b4c57",
+    "status": "succeeded",
+    "stage": "evaluation",
+    "elapsed_seconds": 103.3
+  },
+  {
+    "at": "2026-12-23T05:20:32",
+    "event": "alignment_terminal",
+    "status": "succeeded",
+    "stage": "evaluation",
+    "elapsed_seconds": 103.3,
+    "error": null,
+    "diffs": 3,
+    "invalid_diffs": 0,
+    "draft_chars": 0
+  },
+  {
+    "at": "2026-12-23T05:20:33",
+    "event": "alignment_persisted",
+    "status": 200,
+    "alignment_status": "succeeded",
+    "alignment_reason": null,
+    "usable_diffs": 3,
+    "has_gap": true,
+    "diff_count": 3
+  },
+  {
+    "at": "2026-12-23T05:20:33",
+    "event": "accept_diffs",
+    "status": 200,
+    "accepted_indices": [
+      0,
+      1,
+      2
+    ],
+    "accepted_count": 3,
+    "draft_chars": 3317
+  },
+  {
+    "at": "2026-12-23T05:20:33",
+    "event": "save_final_draft",
+    "status": 200,
+    "version": null,
+    "saved_keys": [
+      "accepted_diff_ids",
+      "draft",
+      "sha256",
+      "updated_at",
+      "version",
+      "version_id"
+    ]
+  },
+  {
+    "at": "2026-12-23T05:20:33",
+    "event": "export_markdown",
+    "status": 200,
+    "format": "markdown",
+    "final_draft_version": 1,
+    "content_chars": 4047,
+    "filename": "resualign-视觉对齐主流程回归-2026-12-23-v1.md",
+    "has_final_sha": true
+  },
+  {
+    "at": "2026-12-23T05:20:34",
+    "event": "record_application",
+    "status": 200,
+    "final_draft_version": 1,
+    "draft_sha256_prefix": "469925db46",
+    "status_value": "applied",
+    "channel": "官网"
+  },
+  {
+    "at": "2026-12-23T05:20:34",
+    "event": "final_state",
+    "http": 200,
+    "job_id": "c5dba44dd37b4b439f87f132ac10feba",
+    "status": "已投递",
+    "final_draft_version": 1,
+    "snapshots": 0,
+    "final_draft_sha_prefix": ""
+  },
+  {
+    "at": "2026-12-23T05:20:34",
+    "event": "done",
+    "job_id": "c5dba44dd37b4b439f87f132ac10feba",
+    "title": "视觉对齐主流程回归-2026-12-23"
+  }
+]

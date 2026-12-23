@@ -4,6 +4,7 @@
    application_result），只做只读呈现。 */
 import { alignmentStatusLabel, api, esc, jobStatusLabel, state, toast } from "./events.js";
 import { APPLICATION_RESULT_LABELS } from "./format.js";
+import { railTotalsFromStage, syncRailToday } from "./graft.js";
 
 function escAttr(value) {
   return esc(String(value ?? ""));
@@ -15,25 +16,18 @@ const STAGE_ORDER = ["draft", "applied", "interview", "offer", "withdrawn"];
    像加载中的骨架屏，用户读不到「本周确实 0 投」的结论，也就不会改变投递行为。
    这里返回「结论 + 下一步 + 主 CTA」；只要任意一天有投递，就走原柱状图逻辑。 */
 function paceBars(weekPace) {
-  const days = Array.isArray(weekPace) ? weekPace : [];
-  if (!days.some((d) => toCount(d.count) > 0)) {
-    return `
-      <div class="review-pace review-pace--empty">
-        <div class="review-attr__empty muted small">
-          <strong>本周 0 次投递</strong>
-          <span>挑一个岗位今天投出去，复盘数据从第一次投递开始积累。</span>
-          <div class="review-attr__empty-cta">
-            <a class="btn btn-primary btn-sm" href="#/jobs">去职位库挑一个 →</a>
-          </div>
-        </div>
-      </div>`;
-  }
+  const rawDays = Array.isArray(weekPace) ? weekPace.slice(0, 7) : [];
+  const days = rawDays.length
+    ? rawDays
+    : Array.from({ length: 7 }, () => ({ date: "", count: 0 }));
+  const total = days.reduce((sum, day) => sum + toCount(day && day.count), 0);
+  const zero = total === 0;
   const max = Math.max(1, ...days.map((d) => toCount(d.count)));
   const cols = days
     .map((d) => {
       const count = toCount(d.count);
       const pct = Math.round((count / max) * 100);
-      const label = String(d.date || "").slice(5);
+      const label = String(d.date || "").slice(5) || "—";
       return `
         <div class="review-pace__col" title="${escAttr(d.date)} · 投递 ${count} 次">
           <div class="review-pace__bar${count ? "" : " is-empty"}" style="--fill:${Math.max(pct, count ? 12 : 4)}%"></div>
@@ -42,7 +36,20 @@ function paceBars(weekPace) {
         </div>`;
     })
     .join("");
-  return `<div class="review-pace">${cols}</div>`;
+  const emptyCopy = zero
+    ? `<div class="review-pace__zero" data-review-pace-empty>
+        <div>
+          <strong>本周 0 次投递</strong>
+          <span class="small muted">挑一个岗位今天投出去，复盘数据从第一次投递开始积累。</span>
+        </div>
+        <a class="btn btn-primary btn-sm" href="#/jobs">去职位库挑一个 →</a>
+      </div>`
+    : "";
+  return `
+    <div class="review-pace-wrap" data-review-pace-chart>
+      ${emptyCopy}
+      <div class="review-pace" aria-label="近 7 天每日投递次数">${cols}</div>
+    </div>`;
 }
 
 function toCount(value) {
@@ -244,6 +251,8 @@ export async function renderReviewView(container) {
     );
     return;
   }
+  const stageTotals = railTotalsFromStage(payload && payload.stage_distribution);
+  syncRailToday(jobs, new Date(), stageTotals ? { totals: stageTotals } : {});
 
   const actions = payload.actions || {};
   const overdueCount = (actions.overdue_next_steps || []).length;
@@ -279,18 +288,29 @@ export async function renderReviewView(container) {
               </div>
             </div></div>`
       }
-      <div class="dash-grid">
-        <section class="panel main-pane" data-review-pace>
-          <div class="panel-head">
-            <div><h2>本周投递节奏</h2><p>近 7 天按日投递次数——避免集中补投后忘记跟进</p></div>
-            <span class="small muted">截至 ${escAttr(payload.generated_at || "")}</span>
-          </div>
-          <div class="panel-body">
-            ${paceBars(payload.week_pace)}
-            ${stageTitleHtml}
-            <div class="review-stages metric-strip" data-review-stages>${stageChips(payload.stage_distribution)}</div>
-          </div>
-        </section>
+      <div class="review-layout">
+        <div class="review-layout__main">
+          <section class="panel main-pane" data-review-pace>
+            <div class="panel-head">
+              <div><h2>本周投递节奏</h2><p>近 7 天按日投递次数——避免集中补投后忘记跟进</p></div>
+              <span class="small muted">截至 ${escAttr(payload.generated_at || "")}</span>
+            </div>
+            <div class="panel-body">
+              ${paceBars(payload.week_pace)}
+              ${stageTitleHtml}
+              <div class="review-stages metric-strip" data-review-stages>${stageChips(payload.stage_distribution)}</div>
+            </div>
+          </section>
+          <section class="panel main-pane" data-review-attribution>
+            <div class="panel-head">
+              <div><h2>对齐有效性</h2><p>投递结果归因对比——对齐是否真的提高过筛率</p></div>
+            </div>
+            <div class="panel-body">
+              ${annotateHtml}
+              ${attributionCard(payload.attribution)}
+            </div>
+          </section>
+        </div>
         <section class="panel main-pane" data-review-actions>
           <div class="panel-head"><div><h2>需要处理</h2><p>按优先级排序的复盘动作</p></div></div>
           <div class="panel-body">
@@ -306,15 +326,6 @@ export async function renderReviewView(container) {
               <h3 class="review-action__title">超过 7 天无进展 <span class="badge ${staleCount ? "badge-amber" : "badge-gray"}">${staleCount}</span></h3>
               ${actionList(actions.stale_jobs, "没有长期停滞的岗位 · 投递 7 天仍无进展的岗位会出现在这里")}
             </div>
-          </div>
-        </section>
-        <section class="panel main-pane" data-review-attribution>
-          <div class="panel-head">
-            <div><h2>对齐有效性</h2><p>投递结果归因对比——对齐是否真的提高过筛率</p></div>
-          </div>
-          <div class="panel-body">
-            ${annotateHtml}
-            ${attributionCard(payload.attribution)}
           </div>
         </section>
       </div>

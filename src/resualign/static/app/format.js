@@ -1413,7 +1413,19 @@ export function diffList(session, jobId) {
 
 export function alignmentControls(session, resumes, jobId) {
   const alignment = (session && session.alignment) || {};
-  const selected = session && session.resume && session.resume.selected_resume_id;
+  let preferredResumeId = "";
+  try {
+    preferredResumeId = String(
+      localStorage.getItem("resualign.currentResumeId") || "",
+    );
+  } catch {
+    preferredResumeId = "";
+  }
+  const selected =
+    (session && session.resume && session.resume.selected_resume_id) ||
+    (resumes || []).find((resume) => resume.resume_id === preferredResumeId)
+      ?.resume_id ||
+    "";
   const optionsHtml = resumes
     .map(
       (resume) =>
@@ -4371,8 +4383,8 @@ export function llmNodeFormHtml(node) {
 export function settingsModeSwitchHtml(mode) {
   const isSimple = mode !== "expert";
   return `<div class="settings-mode-switch" data-settings-mode-switch role="group" aria-label="配置层级">
-      <button type="button" class="settings-mode-switch__btn${isSimple ? " is-active" : ""}" data-action="settings-mode-simple" aria-pressed="${isSimple}">常用</button>
-      <button type="button" class="settings-mode-switch__btn${isSimple ? "" : " is-active"}" data-action="settings-mode-expert" aria-pressed="${!isSimple}">维护者</button>
+      <button type="button" class="settings-mode-switch__btn${isSimple ? " is-active" : ""}" data-action="settings-mode-simple" aria-pressed="${isSimple}">简单</button>
+      <button type="button" class="settings-mode-switch__btn${isSimple ? "" : " is-active"}" data-action="settings-mode-expert" aria-pressed="${!isSimple}">专家</button>
     </div>`;
 }
 
@@ -4422,7 +4434,7 @@ export function simpleLlmSetupHtml(node, lastTest) {
               <input type="password" name="node_api_key" autocomplete="new-password" value="" placeholder="${hasKey ? "已保存，留空保持不变" : "输入 API Key（Ollama 本地模型可留空）"}"></div>
             <div class="field wide"><label>Base URL</label>
               <input type="text" name="node_base_url" value="${esc(String(n.base_url || ""))}" placeholder="例如 https://integrate.api.nvidia.com/v1 或 http://localhost:11434">
-              <span class="small muted">点击「获取模型」会根据 Base URL 自动识别服务商。</span></div>
+            </div>
           </div>
           <div class="row simple-llm-form__actions">
             <button class="btn btn-primary" type="submit">${isEdit ? "保存并启用" : "启用 AI 助手"}</button>
@@ -4432,7 +4444,7 @@ export function simpleLlmSetupHtml(node, lastTest) {
         <div data-llm-node-test-result>${testResult}</div>
     ${/* S1（2026-10-22，审计 S1）：这句原本被 isEdit 条件吞掉 —— 已配置节点的
         * 用户恰恰最需要知道「其余能力在专家模式里」，所以对所有人渲染。 */ ""}
-    <p class="small muted">保存后第一个节点自动启用。备用节点、角色分工（本地分析 + 云端写作）与自动化规则在「专家模式」中配置，也可在上方「更多设置」直达。</p>
+    <p class="small muted">备用节点、角色分工（本地分析 + 云端写作）与自动化规则在「专家模式」中配置。</p>
       </div>
     </section>`;
 }
