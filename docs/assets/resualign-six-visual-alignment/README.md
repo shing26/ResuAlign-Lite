@@ -92,8 +92,9 @@
 - 2026-12-23 复核 PR #244 时修复：版本库真实匹配与完整卡面、余额条/数据目录/维护入口、
   职位页列表密度、工作台拦截卡与定稿面板同屏顺序。
 - 2026-12-23 独立验证 FAIL 后二次整改：
-  - 顶栏 `+`：六页点击均复用既有 `show-add-job` 流程；非职位页先路由到 `#/jobs`，由渲染钩子
-    打开既有 `data-form="job-create"` 并滚动到表单。六页实测 `form_after=1`、`form_visible=true`。
+  - 顶栏 `+`：六页点击均复用既有 `show-add-job` 流程；职位页打开内联 `data-form="job-create"`
+    并滚动到表单，其余五页直接用弹窗挂载同一份 `JOB_CREATE_FORM_HTML`（复用既有 submit/cancel
+    事件委托，不新增后端）。六页点击后 400ms 实测 `form_after=1`、`form_visible=true`。
   - 侧栏计数与驾驶舱待投：改用 `/api/dashboard.kpi`（`jobs` / `applied` / 其余终态）与
     `/api/review.stage_distribution` 的全库口径，不再从 `limit=500` 列表推算；实测六页侧栏
     均为「已投 2 · 待投 572」，驾驶舱「今日待投」为「572 个待推进岗位」。

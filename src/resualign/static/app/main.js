@@ -2018,14 +2018,21 @@ const actions = {
       form.scrollIntoView({ block: "center" });
       return;
     }
-    /* 非职位页没有挂载 `data-jobs-forms-mount`：先路由到职位页，等渲染钩子
-     * 挂好既有表单后再打开并滚动到表单，六页顶栏 `+` 均为同一套创建流程。 */
-    state.pendingAddJob = true;
-    if (state.route && state.route.name === "jobs") void render();
-    else navigate("jobs");
+    /* 非职位页没有挂载 `data-jobs-forms-mount`：直接在弹窗里复用同一份既有
+     * 创建表单（同 submit/cancel 事件委托，不新造后端），顶部 `+` 立即有响应。 */
+    showModal(
+      "添加岗位",
+      JOB_CREATE_FORM_HTML.trim().replace(/\shidden(?=[\s>])/, ""),
+      { className: "modal--job-create" },
+    );
   },
   "cancel-add-job": () => {
-    $('[data-form="job-create"]').hidden = true;
+    const form = $('[data-form="job-create"]');
+    if (form && form.closest(".modal-backdrop")) {
+      closeModal();
+      return;
+    }
+    if (form) form.hidden = true;
   },
   /* 后端已移除 JD 链接抓取（crawler 下线）：表单不再提供 JD 链接模式，
    * 保留该动作仅作兜底提示，防止历史遗留按钮误触。 */
@@ -4143,7 +4150,9 @@ async function handleForm(formName, data, form) {
         try {
           await api("/api/jobs", { method: "POST", body: JSON.stringify(payload) });
           toast("岗位已添加", "success");
+          const inModal = Boolean(form && form.closest(".modal-backdrop"));
           render();
+          if (inModal) closeModal();
         } catch (error) {
           if (error.status === 409) {
             await showDuplicateJobGuide(payload);
@@ -4894,16 +4903,6 @@ setCanvasRenderHook(async (app) => {
     const importForm = document.createElement("div");
     importForm.innerHTML = JOB_IMPORT_FORM_HTML.trim();
     formsMount.append(createForm.firstChild, importForm.firstChild);
-  }
-  if (state.pendingAddJob && formsMount) {
-    const createForm = formsMount.querySelector('[data-form="job-create"]');
-    if (createForm) {
-      createForm.hidden = false;
-      const importForm = formsMount.querySelector('[data-form="job-import"]');
-      if (importForm) importForm.hidden = true;
-      state.pendingAddJob = false;
-      createForm.scrollIntoView({ block: "center" });
-    }
   }
   const mount = app.querySelector("[data-jobs-batch-mount]");
   if (!mount || app.querySelector("[data-batch-wrap]")) return;
