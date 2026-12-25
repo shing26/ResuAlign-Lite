@@ -90,7 +90,37 @@ ResuAlign 把这三件事按同一条任务闭环接起来：输入岗位与简�
 
 ## 快速开始
 
-### Docker（推荐）
+### 一键路径 A：交给本地 AI 助手
+
+把下面这一句话发给本地 AI 助手（Codex / Claude Code / Cursor 等），它会负责克隆、按协议部署、启动并回报 URL：
+
+> 请克隆 https://github.com/shing26/ResuAlign-Lite 仓库，按 README 里的「给 AI 助手的自动部署协议」完成部署并启动服务，然后把首页 URL（http://127.0.0.1:8000/）告诉我。
+
+### 一键路径 B：手动一行命令
+
+| 平台 | 命令 |
+|:--|:--|
+| Windows | `py -3 bootstrap.py --init --start` |
+| macOS / Linux | `python3 bootstrap.py --init --start` |
+
+在克隆好的仓库根目录执行即可：自动创建/复用 `.venv`（仅当 `requirements.txt` 内容变化时才重装依赖）、首次从 `.env.example` 生成 `.env`（**已存在则绝不覆盖**）、创建 `data/` 目录、检查端口占用，然后在 `127.0.0.1` 上单进程启动服务，等 `/health` 返回 200 后打印并打开首页。
+
+- 只读体检：`py -3 bootstrap.py --check`（Windows）或 `python3 bootstrap.py --check`（macOS / Linux），逐项报告 Python 版本 / venv / 依赖状态 / `.env` / 端口占用 / data 目录可写性。
+- 换端口：追加 `--port <n>`；不自动打开浏览器：追加 `--no-open`。
+- 未配置 API Key 时 LLM 功能不可用，启动后到设置页 `/#/settings` 填入即可；Key 只写在本地 `.env`，绝不入库。
+
+<details>
+<summary><b>给 AI 助手的自动部署协议（点击展开）</b></summary>
+
+1. **平台检测**：Windows 用 `py -3`（无 launcher 时回退 `python`）；macOS / Linux 用 `python3`。
+2. **执行命令**：克隆后在仓库根目录运行 `py -3 bootstrap.py --init --start`（Windows）或 `python3 bootstrap.py --init --start`（macOS / Linux）；如需换端口追加 `--port <n>`。
+3. **体检**：先运行 `bootstrap.py --check`，确认 Python ≥ 3.10、目标端口空闲、data 目录可写，再启动。
+4. **URL 验证**：等 `http://127.0.0.1:<port>/health` 返回 HTTP 200，然后把首页 URL `http://127.0.0.1:<port>/` 报给用户。
+5. **安全红线**：绝不把 `.env` 或 `data/` 提交进 git；服务只绑定 `127.0.0.1`（回环），不改成 `0.0.0.0`；绝不覆盖用户已存在的 `.env`。
+
+</details>
+
+### Docker（备选方案）
 
 ```bash
 git clone https://github.com/shing26/ResuAlign-Lite.git
@@ -100,9 +130,9 @@ docker compose up --build
 # 打开 http://localhost:8000
 ```
 
-镜像以非 root 用户（UID 1000）运行，自带 HEALTHCHECK；`./data` 挂载为数据卷。Linux 宿主机需 `sudo chown -R 1000:1000 ./data`（Docker Desktop 在 Windows/macOS 上自动处理）。
+镜像以非 root 用户（UID 1000）运行，自带 HEALTHCHECK；`./data` 挂载为数据卷。Linux 宿主机需 `sudo chown -R 1000:1000 ./data`（Docker Desktop 在 Windows/macOS 上自动处理）。compose 默认只把端口发布到 `127.0.0.1`；要暴露到局域网/公网属于显式选择，先读 [docs/deployment-security.md](docs/deployment-security.md)。
 
-### 本地运行
+### 手动安装（可选）
 
 ```bash
 python -m venv .venv
