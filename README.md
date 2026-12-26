@@ -36,9 +36,9 @@
 
 ## 界面一览
 
-![职位大厅：列表 / 看板共享同一份岗位数据](docs/assets/shots/jobs.png)
+![职位大厅：列表 / 看板 / 四列跟踪共享同一份岗位数据](docs/assets/shots/jobs.png)
 
-*职位大厅：列表与看板共享筛选、排序与详情深链；右侧直接给出匹配判断、硬技能缺口与下一步动作。*
+*职位大厅：列表、看板与四列跟踪共用同一份岗位数据，列表与看板共享筛选、排序与详情深链；右侧直接给出匹配判断与岗位要求。*
 
 ![驾驶舱：岗位分布、对齐完成度、主简历 ATS 与技能缺口](docs/assets/shots/dashboard.png)
 
@@ -81,9 +81,9 @@ ResuAlign 把这三件事按同一条任务闭环接起来：输入岗位与简�
 |:--|:--|:--|
 | **岗位输入与差距分析** | 输入岗位与主简历，结构化 JD 要求并分析差距 | `jd_profiler`（画像）与 `gap_analyzer`（深度缺口报告）走 LLM；Ctrl+K 走零 LLM 的 `/api/quick-eval`——`local_fallback` 规则抽取 + `match_scorer` 秒出匹配分与缺口 top3，不建岗位 |
 | **逐条改写建议与真实性检查** | 每条改写建议必须写出依据原文，真实性检查拦截无依据内容 | `gate.py`：provenance 解析 → 内容检查 → noop 过滤，fail-closed；纯 stdlib、无网络；与 true-tailor skill 字节级锁定 |
-| **单岗位工作台** | 对照编辑 + A4 预览双视图；审阅改写建议、采纳并保存定稿 | 建议卡带「依据原文」徽标与置信度；SSE 流式推进并透出 LLM 失败码；采纳 / 跳过 / 单条润色 / 手工编辑；导出 md / json / pdf |
+| **单岗位工作台** | 对照编辑 + 定稿预览（A4）双视图；审阅改写建议、采纳并保存定稿 | 建议卡带「依据原文」徽标与置信度；SSE 流式推进并透出 LLM 失败码；采纳 / 跳过 / 单条润色 / 手工编辑；导出 md / json / pdf |
 | **分角色模型路由** | 五个角色分工调度 LLM | `role_router.py`：diagnose / profiler / gap_analyzer / editor / evaluator 各有超时与 token 预算；多活节点故障转移、连续失败熔断、进程内冷却 |
-| **统一求职工作台** | 列表 / 看板双视图 + 批量导入/预分析（ADR-0069） | 职位大厅与投递看板合并为单一 `#/jobs`：列表与看板共享筛选、视图记忆与详情深链，详情后退不重拉；六态状态机：未投递 / 已投递 / 面试中 / 已拿Offer / 放弃 / 拒信；CSV 与 JD 正文目录批量导入，去重预检在分类之前（重复行 0 次 LLM 调用）；列表摘要投影 `GET /api/jobs?view=full\|summary`（ADR-0070）跳过 prematch、只回 `jd_excerpt`（≤500 字）与 audience / has_jd_profile / profile_skills |
+| **统一求职工作台** | 列表 / 看板 / 四列跟踪三视图 + 批量导入/预分析（ADR-0069） | 职位大厅、投递看板与四列跟踪合并为单一 `#/jobs`：列表与看板共享筛选、视图记忆与详情深链，详情后退不重拉；六态状态机：未投递 / 已投递 / 面试中 / 已拿Offer / 放弃 / 拒信（四列跟踪归并为待投递 / 已投递 / 面试中 / 已决定）；CSV 与 JD 正文目录批量导入，去重预检在分类之前（重复行 0 次 LLM 调用）；列表摘要投影 `GET /api/jobs?view=full\|summary`（ADR-0070）跳过 prematch、只回 `jd_excerpt`（≤500 字）与 audience / has_jd_profile / profile_skills |
 | **驾驶舱与复盘** | KPI、技能缺口、有效性对比 | 技能缺口排行来自真实岗位 JD 聚合；对齐 vs 未对齐简历的过筛率对比（样本不足只报计数，不给误导性比率） |
 | **网申回填扩展** | Chrome MV3 逐字段填充 | 读取本地结构化档案填网申表单，React/Vue 受控表单兼容，数据全程不出本机 |
 | **隐私与静态加密** | 数据不离机，密钥落盘加密 | SQLite WAL；API Key 以 Fernet 加密存储（ADR-0035，密钥独立文件——文档自陈这是「硬化而非沙箱」） |
@@ -156,7 +156,7 @@ python run.py resume.pdf --jd-file jd.txt               # 从文件读 JD
 防幻觉门禁  gate.py（fail-closed，纯 stdlib）
    ① provenance 解析  ② 内容检查  ③ noop 过滤
    ↓
-交付层  单岗双栏 / 统一求职工作台（列表·看板）/ 驾驶舱 / 导出
+交付层  单岗工作台（对照编辑·定稿预览）/ 统一求职工作台（列表·看板·四列跟踪）/ 驾驶舱 / 导出
         MV3 回填扩展 → 网申表单（数据不出本机）
 
 横切护栏  cost_guard · llm_nodes · watchdog · secret_box
@@ -253,7 +253,7 @@ python -m pytest tests/e2e --e2e
 python tests/e2e/playwright_smoke.py    # 假 LLM 冒烟：独立端口自启自停，不烧额度
 ```
 
-**测试基线**（2026-12-19 实测，`PYTHONUTF8=1 PYTHONPATH=src python -m pytest tests/ -q` 全量）：**1588 passed / 7 skipped / 0 failed**。前端与扩展 `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` 同一轮 **750 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
+**测试基线**（2026-12-27 实测，`PYTHONUTF8=1 PYTHONPATH=src python -m pytest tests/ -q` 全量）：**1588 passed / 7 skipped / 0 failed**。前端与扩展 `node --test tests/frontend/*.test.mjs tests/frontend/dom/*.test.mjs tests/extension/*.test.mjs` 同一轮 **766 passed / 0 failed**。E2E 收集 7 个用例，运行需 Playwright + Chromium，由 CI Stage 3 门禁。覆盖率门槛 85%（`pyproject.toml` `fail_under`）。CI 的 JUnit / coverage artifact 是持续事实源，本行是带日期与命令的快照；投递前需重跑刷新。
 
 CI 六阶段（`.github/workflows/ci.yml`）：
 
