@@ -2,10 +2,9 @@ services:
   resualign:
     build: .
     ports:
-      # Exposed on all host interfaces by default. For LAN/public use put a
-      # reverse proxy with Basic Auth in front (see docs/deployment-security.md),
-      # or bind to loopback only: "127.0.0.1:8000:8000".
-      - "8000:8000"
+      # Loopback-only by default: personal mode is anonymous, so exposing the
+      # port publicly is an explicit choice (see docs/deployment-security.md).
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     environment:
