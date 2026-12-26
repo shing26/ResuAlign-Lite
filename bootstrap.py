@@ -138,32 +138,21 @@ def env_file_present(root: Path) -> bool:
     return (root / ".env").is_file()
 
 
-def parse_env_value(root: Path, key: str) -> str:
-    """Minimal KEY=VALUE reader for .env (comments/blank lines ignored)."""
-    env = root / ".env"
-    if not env.exists():
-        return ""
-    for raw in env.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        name, sep, value = line.partition("=")
-        if not sep:
-            continue
-        if name.strip().upper() == key:
-            return value.strip().strip('"').strip("'")
-    return ""
-
-
 def resolve_data_dir(root: Path) -> Path:
-    """Match the app priority: RESUALIGN_DATA_DIR env > .env > root/data."""
+    """Match store_base.resolve_data_dir() for the app process.
+
+    Priority: process ``RESUALIGN_DATA_DIR`` > parent of process
+    ``RESUALIGN_JOB_DB`` > repo-root ``data/``. ``EnvSettings`` reads
+    ``.env`` fields, but it does not populate ``os.environ``, and
+    ``store_base.resolve_data_dir()`` only reads the process environment.
+    """
     override = os.environ.get("RESUALIGN_DATA_DIR")
     if override:
         candidate = Path(override).expanduser()
         return candidate if candidate.is_absolute() else root / candidate
-    value = parse_env_value(root, "RESUALIGN_DATA_DIR")
-    if value:
-        candidate = Path(value).expanduser()
+    job_db = os.environ.get("RESUALIGN_JOB_DB")
+    if job_db:
+        candidate = Path(job_db).expanduser().parent
         return candidate if candidate.is_absolute() else root / candidate
     return root / "data"
 
@@ -176,29 +165,33 @@ def ensure_data_dir(root: Path) -> Path:
     return data_dir
 
 
-def _probe_writable(directory: Path) -> bool:
-    """Probe writability with a temp file that is always removed."""
-    probe = directory / f".bootstrap-probe-{os.getpid()}"
-    try:
-        with open(probe, "wb"):
-            pass
-        return True
-    except OSError:
+def _can_write_directory(directory: Path) -> bool:
+    """Read-only capability check; never creates or removes a probe file."""
+    if not directory.is_dir():
         return False
-    finally:
-        try:
-            probe.unlink()
-        except OSError:
-            pass
+    mode = os.W_OK if WINDOWS else os.W_OK | os.X_OK
+    return os.access(directory, mode)
+
+
+def _nearest_existing_parent(directory: Path) -> Path:
+    parent = directory.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    return parent
 
 
 def data_dir_writable(data_dir: Path) -> tuple[bool, str]:
     if not data_dir.exists():
         parent = data_dir.parent
-        if _probe_writable(parent):
-            return True, f"absent; parent writable ({parent})"
-        return False, f"absent; parent not writable ({parent})"
-    if _probe_writable(data_dir):
+        existing = _nearest_existing_parent(data_dir)
+        if _can_write_directory(existing):
+            if existing == parent:
+                return True, f"absent; parent writable ({parent})"
+            return True, f"absent; ancestor writable ({existing})"
+        return False, f"absent; parent not writable ({existing})"
+    if not data_dir.is_dir():
+        return False, "not a directory"
+    if _can_write_directory(data_dir):
         return True, "writable"
     return False, "not writable"
 

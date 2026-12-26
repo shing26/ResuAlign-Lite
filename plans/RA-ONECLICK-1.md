@@ -15,11 +15,15 @@
 - `README.md`
 - `tests/test_bootstrap.py`（bootstrap 专属测试，位于仓库测试目录根层 = 主 pytest 套件）
 - `plans/RA-ONECLICK-1.md`
+- `.gitignore`（owner-authorized on 2026-12-27；仅允许追加 `.venv/`）
 
 `.github/workflows/ci.yml` **不需要改动**：CI Stage 1 的 `testpaths=["tests"]`
 自动发现新增的 `tests/test_bootstrap.py`，ruff gate 已覆盖 `tests/`。若实现需要
-清单外的路径，停止并上报范围扩展，不擅自编辑。`.gitignore` 不在清单内；
-`.venv` 未列入忽略是既有事实，不作为本批次改动（记录为残余风险）。
+清单外的路径，停止并上报范围扩展，不擅自编辑。
+
+**2026-12-27 owner-authorized scope amendment**：Shing 授权将 `.gitignore`
+加入本批次范围，且仅追加 `.venv/` 以忽略 bootstrap 创建的本地环境目录；
+原冻结验收标准不变，上述 `.gitignore`/`.venv` 残余风险记录由本条取代。
 
 ## 2. Acceptance criteria（原样复制，不弱化）
 

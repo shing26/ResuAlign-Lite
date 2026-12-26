@@ -8,6 +8,7 @@ temporary directory. ``--init``'s network install is only ever stubbed: the
 dependency-change detection is asserted at the hash/state level.
 """
 
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -17,6 +18,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from resualign import store_base
+from resualign.config import EnvSettings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +38,46 @@ def _load_bootstrap(directory: Path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _filesystem_snapshot(root: Path) -> tuple[dict, dict]:
+    """Directory mtimes/entries plus file metadata/content under ``root``."""
+    directories = [root] if root.is_dir() else []
+    directories.extend(path for path in root.rglob("*") if path.is_dir())
+    directory_state = {
+        directory.relative_to(root).as_posix(): (
+            directory.stat().st_mtime_ns,
+            tuple(sorted(entry.name for entry in directory.iterdir())),
+        )
+        for directory in directories
+    }
+    file_state = {
+        path.relative_to(root).as_posix(): (
+            path.stat().st_mtime_ns,
+            path.stat().st_size,
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    return directory_state, file_state
+
+
+def _clear_data_dir_env(monkeypatch):
+    monkeypatch.delenv("RESUALIGN_DATA_DIR", raising=False)
+    monkeypatch.delenv("RESUALIGN_JOB_DB", raising=False)
+
+
+def _assert_resolver_parity(mod, root, monkeypatch, expected):
+    monkeypatch.setattr(
+        store_base,
+        "__file__",
+        str(root / "src" / "resualign" / "store_base.py"),
+    )
+    app_data_dir = store_base.resolve_data_dir()
+    bootstrap_data_dir = mod.resolve_data_dir(root)
+    assert app_data_dir == expected
+    assert bootstrap_data_dir == app_data_dir
 
 
 @pytest.mark.parametrize(
@@ -215,6 +259,54 @@ def test_check_before_and_after_init(tmp_path, monkeypatch, capsys):
     assert "writable" in after
 
 
+def test_check_before_init_is_strictly_read_only_with_absent_data_dir(
+    tmp_path, monkeypatch, capsys
+):
+    mod = _load_bootstrap(tmp_path)
+    monkeypatch.setattr(mod, "port_in_use", lambda _port: False)
+    assert not (tmp_path / "data").exists()
+
+    before = _filesystem_snapshot(tmp_path)
+    assert mod.main(["--check", "--port", "8123"]) == 0
+    after = _filesystem_snapshot(tmp_path)
+
+    assert after == before
+    assert not (tmp_path / "data").exists()
+    out = capsys.readouterr().out
+    assert f"Data directory: {tmp_path / 'data'} (absent; parent writable" in out
+
+
+def test_check_after_init_is_strictly_read_only_with_existing_data_dir(
+    tmp_path, monkeypatch, capsys
+):
+    mod = _load_bootstrap(tmp_path)
+    venv_dir = tmp_path / ".venv"
+    venv_dir.mkdir()
+    fake_py = tmp_path / "fake-python"
+    fake_py.write_bytes(b"")
+    monkeypatch.setattr(mod, "venv_python", lambda _v: fake_py)
+
+    def fake_install(root, venv_dir):
+        mod.write_state(venv_dir, mod.requirements_sha256(root))
+
+    monkeypatch.setattr(mod, "install_dependencies", fake_install)
+    monkeypatch.setattr(mod, "port_in_use", lambda _port: False)
+    assert mod.main(["--init"]) == 0
+    data_dir = tmp_path / "data"
+    assert data_dir.is_dir()
+    (data_dir / "sentinel.txt").write_text("keep", encoding="utf-8")
+    capsys.readouterr()
+
+    before = _filesystem_snapshot(tmp_path)
+    assert mod.main(["--check", "--port", "8123"]) == 0
+    after = _filesystem_snapshot(tmp_path)
+
+    assert after == before
+    assert not list(tmp_path.rglob(".bootstrap-probe-*"))
+    out = capsys.readouterr().out
+    assert f"Data directory: {data_dir} (writable) [ok]" in out
+
+
 def test_cli_check_from_path_with_spaces(tmp_path):
     spaced = tmp_path / "ResuAlign 副本 with spaces"
     mod = _load_bootstrap(spaced)
@@ -248,15 +340,72 @@ def test_invalid_port_rejected(tmp_path):
     assert mod.main(["--check", "--port", "65536"]) == 2
 
 
-def test_data_dir_resolution_priority(tmp_path, monkeypatch):
+def test_resolve_data_dir_matches_app_default(tmp_path, monkeypatch):
+    _clear_data_dir_env(monkeypatch)
     mod = _load_bootstrap(tmp_path)
-    assert mod.resolve_data_dir(tmp_path) == tmp_path / "data"
-    monkeypatch.setenv("RESUALIGN_DATA_DIR", "custom dir")
-    assert mod.resolve_data_dir(tmp_path) == tmp_path / "custom dir"
-    monkeypatch.setenv("RESUALIGN_DATA_DIR", str(tmp_path / "absolute"))
-    assert mod.resolve_data_dir(tmp_path) == tmp_path / "absolute"
-    monkeypatch.delenv("RESUALIGN_DATA_DIR")
+    _assert_resolver_parity(mod, tmp_path, monkeypatch, tmp_path / "data")
+
+
+def test_resolve_data_dir_matches_app_for_spaced_job_db(tmp_path, monkeypatch):
+    _clear_data_dir_env(monkeypatch)
+    job_db = tmp_path / "control" / "custom job data" / "jobs.db"
+    monkeypatch.setenv("RESUALIGN_JOB_DB", str(job_db))
+    mod = _load_bootstrap(tmp_path)
+    _assert_resolver_parity(mod, tmp_path, monkeypatch, job_db.parent)
+
+
+def test_resolve_data_dir_ignores_dotenv_like_app(tmp_path, monkeypatch):
+    _clear_data_dir_env(monkeypatch)
     (tmp_path / ".env").write_text(
-        "RESUALIGN_DATA_DIR=from env file\n", encoding="utf-8"
+        "RESUALIGN_DATA_DIR=from-dotenv-data-dir\n", encoding="utf-8"
     )
-    assert mod.resolve_data_dir(tmp_path) == tmp_path / "from env file"
+    monkeypatch.chdir(tmp_path)
+    assert EnvSettings().resualign_data_dir == "from-dotenv-data-dir"
+
+    mod = _load_bootstrap(tmp_path)
+    _assert_resolver_parity(mod, tmp_path, monkeypatch, tmp_path / "data")
+
+
+def test_resolve_data_dir_process_env_wins_over_dotenv(tmp_path, monkeypatch):
+    _clear_data_dir_env(monkeypatch)
+    dotenv_dir = tmp_path / "dotenv data"
+    process_dir = tmp_path / "process env data"
+    (tmp_path / ".env").write_text(
+        f"RESUALIGN_DATA_DIR={dotenv_dir}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("RESUALIGN_DATA_DIR", str(process_dir))
+    monkeypatch.setenv(
+        "RESUALIGN_JOB_DB", str(tmp_path / "job data" / "jobs.db")
+    )
+    mod = _load_bootstrap(tmp_path)
+    _assert_resolver_parity(mod, tmp_path, monkeypatch, process_dir)
+
+
+def test_init_and_check_use_env_resolved_data_dir(tmp_path, monkeypatch, capsys):
+    _clear_data_dir_env(monkeypatch)
+    data_dir = tmp_path / "env resolved data"
+    monkeypatch.setenv("RESUALIGN_JOB_DB", str(data_dir / "jobs.db"))
+    mod = _load_bootstrap(tmp_path)
+    venv_dir = tmp_path / ".venv"
+    venv_dir.mkdir()
+    fake_py = tmp_path / "fake-python"
+    fake_py.write_bytes(b"")
+    monkeypatch.setattr(mod, "venv_python", lambda _v: fake_py)
+
+    def fake_install(root, venv_dir):
+        mod.write_state(venv_dir, mod.requirements_sha256(root))
+
+    monkeypatch.setattr(mod, "install_dependencies", fake_install)
+    monkeypatch.setattr(mod, "port_in_use", lambda _port: False)
+    assert mod.main(["--check", "--port", "8123"]) == 0
+    check_before = capsys.readouterr().out
+    assert f"Data directory: {data_dir} (absent;" in check_before
+
+    assert mod.main(["--init"]) == 0
+    assert data_dir.is_dir()
+    assert not (tmp_path / "data").exists()
+    capsys.readouterr()
+
+    assert mod.main(["--check", "--port", "8123"]) == 0
+    check_after = capsys.readouterr().out
+    assert f"Data directory: {data_dir} (writable) [ok]" in check_after
