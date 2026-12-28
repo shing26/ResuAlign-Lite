@@ -100,17 +100,39 @@ class FakeStrategyClient:
 
     model = "test-model"
 
-    def __init__(self, raw):
+    def __init__(self, raw, model=None):
         self.raw = raw
         self.calls = 0
+        self.requested_models = []
+        if model is not None:
+            self.model = model
 
     def chat_structured(self, system, user, schema_model, model=None):
         self.calls += 1
+        self.requested_models.append(model)
         return self.raw
 
     def chat_json(self, system, user, model=None):
         self.calls += 1
+        self.requested_models.append(model)
         return self.raw
+
+
+class FakeRoleNodeStore:
+    """Minimal role store exposing the profiler node's model."""
+
+    def __init__(self, model="test-model"):
+        self.model = model
+
+    def resolve_node_for_role(self, tenant_id, role):
+        return {
+            "node_id": f"node-{self.model}",
+            "name": "fake-node",
+            "provider": "openai",
+            "model": self.model,
+            "base_url": "https://fake-llm.test/v1",
+            "api_key": "fake-key",
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -282,9 +304,169 @@ def test_insufficient_secondary_evidence_downgrades_to_single_low():
     )
     strategy = _validate_and_normalize(raw, JD_WEAK_SECONDARY, [RESUME_A])
     assert strategy["complexity"] == "single"
+    assert strategy["recommended_project_count"] == 2
     assert strategy["confidence"] == "low"
     assert any("证据不足" in risk for risk in strategy["risks"])
     assert strategy["degraded"] is True
+
+
+def test_single_with_three_projects_corrected_to_two_degraded():
+    raw = _raw_strategy(complexity="single", recommended_project_count=3)
+    strategy = _validate_and_normalize(raw, JD_SINGLE_AI, [RESUME_A])
+    assert strategy["complexity"] == "single"
+    assert strategy["recommended_project_count"] == 2
+    assert strategy["degraded"] is True
+    assert any(
+        "单一方向" in risk and "2 个项目" in risk
+        for risk in strategy["risks"]
+    )
+
+
+def test_composite_two_projects_missing_direction_coverage_corrected_to_three():
+    raw = _raw_strategy(
+        complexity="composite",
+        recommended_project_count=2,
+        direction_composition=[
+            {
+                "direction": "AI 应用/Agent",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent 产品"],
+            },
+            {
+                "direction": "Java 后端",
+                "weight": "secondary",
+                "evidence": ["高并发 Java 后端服务", "Spring Boot 开发"],
+            },
+        ],
+        project_coverage=[
+            {
+                "project": "智能客服平台",
+                "direction": "AI 应用/Agent",
+                "reason": "覆盖 AI 应用方向",
+            },
+            {
+                "project": "电商后端服务",
+                "direction": "AI 应用/Agent",
+                "reason": "仍指向 AI 应用方向，未覆盖 Java 后端",
+            },
+        ],
+        rationale="复合方向，2 个项目各覆盖一个方向，聚焦深写。",
+    )
+    strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
+    assert strategy["complexity"] == "composite"
+    assert strategy["recommended_project_count"] == 3
+    assert strategy["degraded"] is True
+    assert any("项目覆盖" in risk for risk in strategy["risks"])
+
+
+def test_composite_two_projects_without_rationale_corrected_to_three():
+    raw = _raw_strategy(
+        complexity="composite",
+        recommended_project_count=2,
+        direction_composition=[
+            {
+                "direction": "AI 应用/Agent",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent 产品"],
+            },
+            {
+                "direction": "Java 后端",
+                "weight": "secondary",
+                "evidence": ["高并发 Java 后端服务", "Spring Boot 开发"],
+            },
+        ],
+        project_coverage=[
+            {
+                "project": "智能客服平台",
+                "direction": "AI 应用/Agent",
+                "reason": "覆盖 AI 应用方向",
+            },
+            {
+                "project": "电商后端服务",
+                "direction": "Java 后端",
+                "reason": "覆盖后端方向",
+            },
+        ],
+        rationale="",
+    )
+    strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
+    assert strategy["complexity"] == "composite"
+    assert strategy["recommended_project_count"] == 3
+    assert strategy["degraded"] is True
+    assert any("理由" in risk for risk in strategy["risks"])
+
+
+def test_composite_two_projects_with_generic_rationale_corrected_to_three():
+    raw = _raw_strategy(
+        complexity="composite",
+        recommended_project_count=2,
+        direction_composition=[
+            {
+                "direction": "AI 应用/Agent",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent 产品"],
+            },
+            {
+                "direction": "Java 后端",
+                "weight": "secondary",
+                "evidence": ["高并发 Java 后端服务", "Spring Boot 开发"],
+            },
+        ],
+        project_coverage=[
+            {
+                "project": "智能客服平台",
+                "direction": "AI 应用/Agent",
+                "reason": "覆盖 AI 应用方向",
+            },
+            {
+                "project": "电商后端服务",
+                "direction": "Java 后端",
+                "reason": "覆盖后端方向",
+            },
+        ],
+        rationale="根据岗位方向与主简历给出底稿与项目组织建议。",
+    )
+    strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
+    assert strategy["complexity"] == "composite"
+    assert strategy["recommended_project_count"] == 3
+    assert strategy["degraded"] is True
+    assert any("理由" in risk for risk in strategy["risks"])
+
+
+def test_composite_two_projects_with_dual_coverage_and_rationale_kept():
+    raw = _raw_strategy(
+        complexity="composite",
+        recommended_project_count=2,
+        direction_composition=[
+            {
+                "direction": "AI 应用/Agent",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent 产品"],
+            },
+            {
+                "direction": "Java 后端",
+                "weight": "secondary",
+                "evidence": ["高并发 Java 后端服务", "Spring Boot 开发"],
+            },
+        ],
+        project_coverage=[
+            {
+                "project": "智能客服平台",
+                "direction": "AI 应用/Agent",
+                "reason": "覆盖 AI 应用方向",
+            },
+            {
+                "project": "电商后端服务",
+                "direction": "Java 后端",
+                "reason": "覆盖后端方向",
+            },
+        ],
+        rationale="复合方向，2 个项目各覆盖一个方向，聚焦深写。",
+    )
+    strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
+    assert strategy["complexity"] == "composite"
+    assert strategy["recommended_project_count"] == 2
+    assert strategy["degraded"] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -302,7 +484,6 @@ def test_no_node_degrades_with_conservative_defaults(monkeypatch):
         resumes=[RESUME_A],
         node_store=object(),
         cache=ContentCache(db_path=":memory:"),
-        model="test-model",
     )
     assert strategy["degraded"] is True
     assert strategy["complexity"] == "single"
@@ -404,22 +585,25 @@ def test_direction_outside_vocabulary_normalizes_to_other():
 # 9: cache hit skips the LLM; prompt version change invalidates the cache
 # --------------------------------------------------------------------------- #
 def test_cache_hit_skips_second_llm_call(monkeypatch):
-    client = FakeStrategyClient(_raw_strategy())
+    clients = []
     calls = {"count": 0}
 
     def _fake_call_with_role(role, fn, node_store, tenant_id, *, fn_kwargs=None):
         calls["count"] += 1
+        node = node_store.resolve_node_for_role(tenant_id, role)
+        client = FakeStrategyClient(_raw_strategy(), model=node["model"])
+        clients.append(client)
         return fn(client, **(fn_kwargs or {})), {"role": role}
 
     monkeypatch.setattr(strategy_module, "call_with_role", _fake_call_with_role)
     cache = ContentCache(db_path=":memory:")
+    node_store = FakeRoleNodeStore("node-model-a")
     kwargs = {
         "tenant_id": "tenant-1",
         "jd_text": JD_SINGLE_AI,
         "resumes": [RESUME_A],
-        "node_store": object(),
+        "node_store": node_store,
         "cache": cache,
-        "model": "test-model",
     }
     first = build_resume_strategy(**kwargs)
     second = build_resume_strategy(**kwargs)
@@ -427,25 +611,28 @@ def test_cache_hit_skips_second_llm_call(monkeypatch):
     assert first["cache_hit"] is False
     assert second["cache_hit"] is True
     assert first["complexity"] == second["complexity"]
+    # The role node's model is used, never an explicit override.
+    assert clients[0].requested_models == [None]
 
 
 def test_prompt_version_change_invalidates_cache(monkeypatch):
-    client = FakeStrategyClient(_raw_strategy())
     calls = {"count": 0}
 
     def _fake_call_with_role(role, fn, node_store, tenant_id, *, fn_kwargs=None):
         calls["count"] += 1
+        node = node_store.resolve_node_for_role(tenant_id, role)
+        client = FakeStrategyClient(_raw_strategy(), model=node["model"])
         return fn(client, **(fn_kwargs or {})), {"role": role}
 
     monkeypatch.setattr(strategy_module, "call_with_role", _fake_call_with_role)
     cache = ContentCache(db_path=":memory:")
+    node_store = FakeRoleNodeStore("node-model-a")
     kwargs = {
         "tenant_id": "tenant-1",
         "jd_text": JD_SINGLE_AI,
         "resumes": [RESUME_A],
-        "node_store": object(),
+        "node_store": node_store,
         "cache": cache,
-        "model": "test-model",
     }
     build_resume_strategy(**kwargs)
     assert calls["count"] == 1
@@ -453,6 +640,39 @@ def test_prompt_version_change_invalidates_cache(monkeypatch):
     monkeypatch.setattr(strategy_module, "STRATEGY_PROMPT_VERSION", "v2")
     build_resume_strategy(**kwargs)
     assert calls["count"] == 2
+
+
+def test_node_model_change_invalidates_cache(monkeypatch):
+    clients = []
+
+    def _fake_call_with_role(role, fn, node_store, tenant_id, *, fn_kwargs=None):
+        node = node_store.resolve_node_for_role(tenant_id, role)
+        client = FakeStrategyClient(_raw_strategy(), model=node["model"])
+        clients.append(client)
+        return fn(client, **(fn_kwargs or {})), {"role": role}
+
+    monkeypatch.setattr(strategy_module, "call_with_role", _fake_call_with_role)
+    cache = ContentCache(db_path=":memory:")
+    node_store = FakeRoleNodeStore("node-model-a")
+    kwargs = {
+        "tenant_id": "tenant-1",
+        "jd_text": JD_SINGLE_AI,
+        "resumes": [RESUME_A],
+        "node_store": node_store,
+        "cache": cache,
+    }
+    first = build_resume_strategy(**kwargs)
+    second = build_resume_strategy(**kwargs)
+    assert first["cache_hit"] is False
+    assert second["cache_hit"] is True
+    assert len(clients) == 1
+    # Switching the role node's model changes the cache key -> miss + re-call.
+    node_store.model = "node-model-b"
+    third = build_resume_strategy(**kwargs)
+    assert third["cache_hit"] is False
+    assert len(clients) == 2
+    assert clients[1].model == "node-model-b"
+    assert clients[1].requested_models == [None]
 
 
 # --------------------------------------------------------------------------- #
@@ -480,7 +700,6 @@ def test_llm_path_returns_strategy_via_client():
         resumes=[RESUME_A],
         cache=None,
         tenant="tenant-1",
-        model=None,
     )
     assert strategy["complexity"] == "single"
     assert strategy["recommended_master_resume_id"] == "res-a"

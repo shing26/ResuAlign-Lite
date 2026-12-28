@@ -10,14 +10,19 @@ change invalidates the cache). Synthetic fixtures only.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 import resualign.api as api_module
 from resualign import strategy as strategy_module
 from resualign.api import app
+from resualign.api.services.cost_guard import record_daily_llm_usage
 from resualign.cache import ContentCache
+from resualign.engine.llm import register_daily_usage_recorder
 from resualign.jobs import JobRegistry
+from resualign.llm_usage import LLMUsageStore
 from resualign.settings_store import SettingsStore
 from resualign.workspace import (
     JobLibraryStore,
@@ -50,13 +55,13 @@ RESUME_CONTENT = (
 )
 
 
-def _config(api_key=fake_api_key("strategy")):
+def _config(api_key=fake_api_key("strategy"), model="test-model"):
     from resualign.models import ResuAlignConfig
 
     return ResuAlignConfig(
         provider="deepseek",
         api_key=api_key,
-        model="test-model",
+        model=model,
     )
 
 
@@ -72,6 +77,7 @@ def temp_stores(tmp_path, monkeypatch):
         "jobs": api_module._jobs,
         "personal_mode": api_module._PERSONAL_MODE,
         "settings": api_module._settings_store,
+        "llm_usage": api_module._llm_usage,
         "cache": api_module._cache,
         "payloads": api_module._payloads,
         "import_batches": api_module._import_batches,
@@ -85,6 +91,7 @@ def temp_stores(tmp_path, monkeypatch):
     )
     api_module._jobs = JobLibraryStore(db_path=db_path)
     api_module._settings_store = SettingsStore(db_path=db_path)
+    api_module._llm_usage = LLMUsageStore(db_path=db_path)
     api_module._PERSONAL_MODE = False
     api_module._payloads = {}
     api_module._import_batches = {}
@@ -104,6 +111,7 @@ def temp_stores(tmp_path, monkeypatch):
     api_module._applications = saved["applications"]
     api_module._jobs = saved["jobs"]
     api_module._settings_store = saved["settings"]
+    api_module._llm_usage = saved["llm_usage"]
     api_module._PERSONAL_MODE = saved["personal_mode"]
     api_module._payloads = saved["payloads"]
     api_module._import_batches = saved["import_batches"]
@@ -228,6 +236,17 @@ def _install_fake_llm(monkeypatch, payload):
             {"role": role},
         )
 
+    # A real role node exists so the outer cache key resolves to the node
+    # model (the endpoint never uses the global config model for the key).
+    api_module._llm_nodes.create_node(
+        _user_id(),
+        name="fake-strategy-node",
+        provider="openai",
+        model="test-model",
+        base_url="https://fake-strategy.test/v1",
+        api_key=fake_api_key("node"),
+        is_active=True,
+    )
     monkeypatch.setattr(strategy_module, "call_with_role", _fake_call_with_role)
     monkeypatch.setattr(
         api_module, "build_config", lambda: _config()
@@ -237,6 +256,66 @@ def _install_fake_llm(monkeypatch, payload):
 
 def _job_row(job_id):
     return api_module._jobs.get_job(_user_id(), job_id)
+
+
+def _single_payload(resume):
+    return {
+        "complexity": "single",
+        "direction_composition": [
+            {
+                "direction": "AI 应用/Agent",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent", "集成大模型 API"],
+            }
+        ],
+        "recommended_project_count": 2,
+        "recommended_master_resume_id": resume["resume_id"],
+        "recommended_master_resume_title": resume["title"],
+        "project_coverage": [
+            {
+                "project": "智能客服平台",
+                "direction": "AI 应用/Agent",
+                "reason": "直接对应 AI 应用方向",
+            },
+            {
+                "project": "电商后端服务",
+                "direction": "Java 后端",
+                "reason": "展示后端工程能力",
+            },
+        ],
+        "intent_line_suggestion": "AI 应用与对话系统开发经验",
+        "skill_order_suggestion": ["Python", "Docker"],
+        "rationale": "单一 AI 应用方向，2 个项目深写。",
+        "risks": [],
+        "confidence": "high",
+    }
+
+
+def _chat_response(payload):
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps(payload, ensure_ascii=False),
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+    }
+
+
+def _create_role_node(model, name="role-node"):
+    return api_module._llm_nodes.create_node(
+        _user_id(),
+        name=name,
+        provider="openai",
+        model=model,
+        base_url="https://fake-llm.test/v1",
+        api_key=fake_api_key("node"),
+        is_active=True,
+    )
 
 
 def test_resume_strategy_route_is_registered():
@@ -443,3 +522,152 @@ def test_strategy_empty_recommendation_never_fabricates_projects(monkeypatch):
     assert body["recommended_master_resume_note"]
     assert body["project_coverage"] == []
     assert body["degraded"] is True
+
+
+def test_strategy_uses_role_node_model_not_global_config(httpx_mock, monkeypatch):
+    """The request body uses the resolved role node model, not build_config."""
+    resume = _create_resume()
+    job = _create_job(JD_SINGLE_AI)
+    node = _create_role_node("node-model-xyz")
+    monkeypatch.setattr(
+        api_module,
+        "build_config",
+        lambda: _config(model="global-config-model"),
+    )
+    payload = _single_payload(resume)
+    httpx_mock.add_response(json=_chat_response(payload))
+
+    r = client.post(
+        f"/api/jobs/{job['job_id']}/resume-strategy",
+        headers=_auth_headers(),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["degraded"] is False
+    assert body["complexity"] == "single"
+    assert body["recommended_project_count"] == 2
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 1
+    assert json.loads(requests[0].content)["model"] == "node-model-xyz"
+
+    # Same node model -> cache hit, no second provider request.
+    r2 = client.post(
+        f"/api/jobs/{job['job_id']}/resume-strategy",
+        headers=_auth_headers(),
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["cache_hit"] is True
+    assert len(httpx_mock.get_requests()) == 1
+
+    # Node model change -> cache key changes -> new request with the new model.
+    api_module._llm_nodes.update_node(
+        _user_id(), node["node_id"], {"model": "node-model-2"}
+    )
+    httpx_mock.add_response(json=_chat_response(payload))
+    r3 = client.post(
+        f"/api/jobs/{job['job_id']}/resume-strategy",
+        headers=_auth_headers(),
+    )
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["cache_hit"] is False
+    assert r3.json()["degraded"] is False
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 2
+    assert json.loads(requests[1].content)["model"] == "node-model-2"
+
+
+def test_daily_cap_cache_hits_do_not_consume_quota(httpx_mock):
+    """cap=3: 1 real LLM call + 3 cache hits -> all 200, calls=1, reserves=0."""
+    resume = _create_resume()
+    job = _create_job(JD_SINGLE_AI)
+    user_id = _user_id()
+    api_module._settings_store.update_settings(
+        user_id, {"daily_llm_cap": 3}
+    )
+    _create_role_node("node-model-quota", name="quota-node")
+    httpx_mock.add_response(json=_chat_response(_single_payload(resume)))
+
+    register_daily_usage_recorder(record_daily_llm_usage)
+    try:
+        responses = [
+            client.post(
+                f"/api/jobs/{job['job_id']}/resume-strategy",
+                headers=_auth_headers(),
+            )
+            for _ in range(4)
+        ]
+    finally:
+        register_daily_usage_recorder(None)
+
+    assert [r.status_code for r in responses] == [200, 200, 200, 200]
+    assert responses[0].json()["cache_hit"] is False
+    assert all(r.json()["cache_hit"] is True for r in responses[1:])
+    assert len(httpx_mock.get_requests()) == 1
+    usage = api_module._llm_usage.get_usage(user_id)
+    assert usage["calls"] == 1
+    assert usage["reserves"] == 0
+
+
+def test_daily_cap_reservation_released_when_no_node_degrades():
+    """No usable node never reaches the LLM -> the held slot is released."""
+    _create_resume()
+    job = _create_job(JD_SINGLE_AI)
+    user_id = _user_id()
+    api_module._settings_store.update_settings(
+        user_id, {"daily_llm_cap": 1}
+    )
+
+    responses = [
+        client.post(
+            f"/api/jobs/{job['job_id']}/resume-strategy",
+            headers=_auth_headers(),
+        )
+        for _ in range(2)
+    ]
+    assert [r.status_code for r in responses] == [200, 200]
+    assert all(r.json()["degraded"] is True for r in responses)
+    usage = api_module._llm_usage.get_usage(user_id)
+    assert usage["calls"] == 0
+    assert usage["reserves"] == 0
+
+
+def test_daily_cap_still_blocks_second_uncached_llm_call(httpx_mock):
+    """cap=1 upper bound: an uncached second LLM call still gets 429."""
+    resume = _create_resume()
+    job_one = _create_job(JD_SINGLE_AI)
+    job_two = _create_job(JD_SINGLE_AI + " 岗位编号 2")
+    user_id = _user_id()
+    api_module._settings_store.update_settings(
+        user_id, {"daily_llm_cap": 1}
+    )
+    _create_role_node("node-model-cap", name="cap-node")
+    httpx_mock.add_response(json=_chat_response(_single_payload(resume)))
+
+    register_daily_usage_recorder(record_daily_llm_usage)
+    try:
+        first = client.post(
+            f"/api/jobs/{job_one['job_id']}/resume-strategy",
+            headers=_auth_headers(),
+        )
+        # Cache hit still works after the cap is exhausted.
+        cached = client.post(
+            f"/api/jobs/{job_one['job_id']}/resume-strategy",
+            headers=_auth_headers(),
+        )
+        second = client.post(
+            f"/api/jobs/{job_two['job_id']}/resume-strategy",
+            headers=_auth_headers(),
+        )
+    finally:
+        register_daily_usage_recorder(None)
+
+    assert first.status_code == 200, first.text
+    assert first.json()["cache_hit"] is False
+    assert cached.status_code == 200, cached.text
+    assert cached.json()["cache_hit"] is True
+    assert second.status_code == 429
+    assert second.json()["detail"]["code"] == "llm_daily_cap_reached"
+    assert len(httpx_mock.get_requests()) == 1
+    usage = api_module._llm_usage.get_usage(user_id)
+    assert usage["calls"] == 1
+    assert usage["reserves"] == 0

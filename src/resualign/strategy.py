@@ -22,10 +22,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 from .engine.llm import _structured_or_json
-from .engine.role_router import call_with_role
+from .engine.role_router import call_with_role, resolve_config_for_role
 from .llm_usage import llm_tenant_context
 from .prematch import detect_skills
 from .prompt_versions import STRATEGY as _STRATEGY_STAGE
@@ -66,6 +66,7 @@ _COMPLEXITY_CHOICES = ("single", "composite")
 _WEIGHT_CHOICES = ("primary", "secondary")
 _PROJECT_COUNT_CHOICES = (2, 3)
 _CONFIDENCE_CHOICES = ("high", "medium", "low")
+_GENERIC_RATIONALE = "根据岗位方向与主简历给出底稿与项目组织建议。"
 
 # Explicit cross-direction duty phrases: one such phrase in the JD counts as
 # composite evidence independent of the per-direction signal count.
@@ -166,6 +167,36 @@ def _resume_skills(content: str) -> list[str]:
 
 def _resume_has_skill(content: str, skill: str) -> bool:
     return bool(skill and str(skill).strip() in (content or ""))
+
+
+def _rationale_explains_two_projects(rationale: str) -> bool:
+    """Whether the rationale explicitly justifies choosing two projects.
+
+    A composite JD may only recommend two projects when the model says why;
+    an empty rationale or the generic fallback sentence does not count.
+    """
+    text = (rationale or "").strip()
+    if not text or text == _GENERIC_RATIONALE:
+        return False
+    mentions_two = any(token in text for token in ("2", "两", "双"))
+    return mentions_two and "项目" in text
+
+
+def _resolved_role_model(node_store: Any, tenant_id: str) -> str:
+    """Return the profiler role node's model for the outer cache dimension.
+
+    Mirrors ``call_with_role``'s role resolution so the cache key follows the
+    node model that actually serves the call (never the global
+    ``build_config().model``). An unresolvable store misses the outer cache
+    and lets the normal call/fallback path decide.
+    """
+    try:
+        resolved = resolve_config_for_role(node_store, tenant_id, "profiler")
+    except Exception:  # noqa: BLE001 - cache lookup is best-effort
+        return ""
+    if not isinstance(resolved, dict):
+        return ""
+    return str(resolved.get("model") or "").strip()
 
 
 def project_titles(content: str) -> list[str]:
@@ -363,14 +394,13 @@ def _validate_and_normalize(
     elif not any(d["weight"] == "primary" for d in directions):
         directions[0]["weight"] = "primary"
 
-    # 3. project count: 2 or 3; default by complexity.
+    # 3. project count candidate; the final complexity (after the composite
+    #    evidence gate) decides the allowed value in step 9 below.
     try:
-        project_count = int(raw.get("recommended_project_count") or 0)
+        raw_project_count = int(raw.get("recommended_project_count") or 0)
     except (TypeError, ValueError):
-        project_count = 0
-    if project_count not in _PROJECT_COUNT_CHOICES:
-        project_count = 3 if complexity == "composite" else 2
-        degraded = True
+        raw_project_count = 0
+    project_count = raw_project_count
 
     # 4. recommended master: resolve against the tenant's resumes; the picked
     #    master must expose project titles or the recommendation is empty.
@@ -432,9 +462,10 @@ def _validate_and_normalize(
 
     # 7. free-text fields.
     rationale = str(raw.get("rationale") or "").strip()
+    raw_rationale = rationale
     if not rationale:
         degraded = True
-        rationale = "根据岗位方向与主简历给出底稿与项目组织建议。"
+        rationale = _GENERIC_RATIONALE
     risks_raw = raw.get("risks") or []
     risks = [
         str(risk).strip()
@@ -461,6 +492,61 @@ def _validate_and_normalize(
         note = "次方向证据不足（少于 2 条独立 JD 信号），已按单一方向处理。"
         if note not in risks:
             risks.append(note)
+
+    # 9. project-count rules by FINAL complexity (contract §1): single -> 2;
+    #    composite -> 3, or 2 only when the coverage spans both the primary
+    #    and secondary directions and the rationale explicitly explains why
+    #    two projects suffice.
+    if complexity == "single":
+        if project_count != 2:
+            if raw_project_count in _PROJECT_COUNT_CHOICES:
+                note = (
+                    "单一方向应推荐 2 个项目深写，"
+                    f"已将 {raw_project_count} 个项目校正为 2 个。"
+                )
+            else:
+                note = (
+                    "单一方向应推荐 2 个项目深写，"
+                    "已按 2 个项目给出保守建议。"
+                )
+            project_count = 2
+            degraded = True
+            if note not in risks:
+                risks.append(note)
+    else:
+        if project_count not in _PROJECT_COUNT_CHOICES:
+            note = "复合方向的项目数无效，已按 3 个项目给出保守建议。"
+            project_count = 3
+            degraded = True
+            if note not in risks:
+                risks.append(note)
+        elif project_count == 2:
+            primary_dirs = {
+                d["direction"] for d in directions if d["weight"] == "primary"
+            }
+            secondary_dirs = {
+                d["direction"] for d in directions if d["weight"] == "secondary"
+            }
+            covered_dirs = {item["direction"] for item in coverage}
+            covers_both = bool(covered_dirs & primary_dirs) and bool(
+                covered_dirs & secondary_dirs
+            )
+            explains_two = _rationale_explains_two_projects(raw_rationale)
+            if not (covers_both and explains_two):
+                missing: list[str] = []
+                if not covers_both:
+                    missing.append("项目覆盖未同时覆盖主方向与次方向")
+                if not explains_two:
+                    missing.append("未在理由中说明为何选双项目")
+                note = (
+                    "复合方向推荐 2 个项目需同时满足双方向覆盖与明确理由（"
+                    + "；".join(missing)
+                    + "），已校正为 3 个项目。"
+                )
+                project_count = 3
+                degraded = True
+                if note not in risks:
+                    risks.append(note)
 
     # Recommended-master explanation when empty.
     if no_project_titles:
@@ -555,10 +641,14 @@ def _strategy_llm(
     resumes: list[dict[str, Any]],
     cache: Any,
     tenant: str,
-    model: str | None,
 ) -> dict[str, Any]:
-    """Run the strategy LLM call (role-routed) with cache read/write."""
-    resolved_model = model or getattr(client, "model", "default")
+    """Run the strategy LLM call (role-routed) with cache read/write.
+
+    The model is always the role node's model: both the request body (via
+    ``client.model``) and the cache dimension use it, never a global config
+    override.
+    """
+    resolved_model = str(getattr(client, "model", "") or "default")
     cache_key = _cache_content(jd_text, resumes)
     if cache is not None:
         cached = cache.get(tenant, resolved_model, STRATEGY_PROMPT_VERSION, cache_key)
@@ -571,7 +661,6 @@ def _strategy_llm(
         STRATEGY_PROMPT,
         _user_message(jd_text, profile_dict, classification, resumes),
         ResumeStrategySchema,
-        model=resolved_model,
     )
     strategy = _validate_and_normalize(raw, jd_text, resumes)
     strategy["prompt_version"] = STRATEGY_PROMPT_VERSION
@@ -589,16 +678,19 @@ def build_resume_strategy(
     resumes: list[dict[str, Any]] | None = None,
     node_store: Any = None,
     cache: Any = None,
-    model: str = "",
+    reserve_quota: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Produce a resume strategy for one job (read-only).
 
     At most one LLM call: a cache hit (JD + master-resume collection + prompt
-    version + model) returns immediately with ``cache_hit=true``. LLM
-    failure/timeout/no-node degrades to ``degraded_fallback`` instead of
-    raising, so manual base-draft selection and alignment are never blocked.
-    Degraded results are not cached (a transient failure must not poison the
-    cache and block a later good run).
+    version + resolved role-node model) returns immediately with
+    ``cache_hit=true``. The optional ``reserve_quota`` callback runs only
+    after that cache lookup misses, right before the LLM attempt, so cache
+    hits never consume a daily-cap slot. LLM failure/timeout/no-node degrades
+    to ``degraded_fallback`` instead of raising, so manual base-draft
+    selection and alignment are never blocked. Degraded results are not
+    cached (a transient failure must not poison the cache and block a later
+    good run).
     """
     jd_text = (jd_text or "").strip()
     resumes = [r for r in (resumes or []) if r and (r.get("content") or "").strip()]
@@ -611,13 +703,19 @@ def build_resume_strategy(
             jd_text, classification, resumes, "没有可用的模型节点"
         )
 
+    resolved_model = _resolved_role_model(node_store, tenant_id)
     cache_key = _cache_content(jd_text, resumes)
-    if cache is not None and model:
-        cached = cache.get(tenant_id, model, STRATEGY_PROMPT_VERSION, cache_key)
+    if cache is not None and resolved_model:
+        cached = cache.get(
+            tenant_id, resolved_model, STRATEGY_PROMPT_VERSION, cache_key
+        )
         if cached is not None:
             cached = dict(cached)
             cached["cache_hit"] = True
             return cached
+
+    if reserve_quota is not None:
+        reserve_quota()
 
     try:
         with llm_tenant_context(tenant_id):
@@ -633,7 +731,6 @@ def build_resume_strategy(
                     "resumes": resumes,
                     "cache": cache,
                     "tenant": tenant_id,
-                    "model": model or None,
                 },
             )
         return result
