@@ -514,6 +514,9 @@ from .routers import (
     batch as _batch_router_alias,
 )
 from .routers import (
+    capture as _capture_router,
+)
+from .routers import (
     health as _health_router,
 )
 from .routers import (
@@ -549,6 +552,11 @@ import_library_jobs = _jobs_router.import_library_jobs
 import_status = _jobs_router.import_status
 list_library_jobs = _jobs_router.list_library_jobs
 get_library_job = _jobs_router.get_library_job
+create_capture = _capture_router.create_capture
+get_capture = _capture_router.get_capture
+analyze_capture = _capture_router.analyze_capture
+confirm_capture = _capture_router.confirm_capture
+cancel_capture = _capture_router.cancel_capture
 cancel_analysis_job = _jobs_router.cancel_analysis_job
 reclassify_library_job = _jobs_router.reclassify_library_job
 save_final_draft = _jobs_router.save_final_draft

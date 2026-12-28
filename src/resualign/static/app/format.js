@@ -471,6 +471,7 @@ const ROUTE_NAMES = [
   "resumes",
   "jobs",
   "job-hall",
+  "capture",
   "workspace",
   "settings",
   "dashboard",
@@ -535,6 +536,16 @@ export function parseHashValue(hash) {
       }
     }
     return { name: "jobs", jobId, resumeId: resumeFromQuery };
+  }
+  /* #/capture/<captureId>：书签捕获的确认页；确认前不创建岗位。 */
+  if (parts[0] === "capture" && parts[1]) {
+    let jobId = parts[1];
+    try {
+      jobId = decodeURIComponent(jobId);
+    } catch {
+      /* keep raw value */
+    }
+    return { name: "capture", jobId, resumeId: resumeFromQuery };
   }
   /* "resumes" 是 "resume" 的复数路由别名（蓝图契约 #/resumes）：裸 #/resumes
      归一化为列表哨兵（UX 走查 P1-A）。带 id 的路径已在上方分支返回。 */
@@ -1790,6 +1801,7 @@ export function boardCard(job, statuses = null) {
         ${jdTechStackHtml(job)}
         ${boardMatchBlock(job)}
         <div class="board-card__tags">
+          ${jobSourceBadge(job)}
           <span class="badge badge-blue">${esc(job.job_function || "未分类")}</span>
           <span class="badge badge-gray">${esc(job.seniority || "未知")}</span>
           ${prematchBadgeHtml(job)}
@@ -1846,7 +1858,7 @@ export function jobListRow(job, statuses = null) {
       <label class="board-check"><input type="checkbox" data-board-check value="${job.job_id}" aria-label="选择 ${esc(job.title)}"><span></span></label>
       <div class="job-row__main">
         <button type="button" class="job-row__title" data-action="open-optimizer" data-id="${job.job_id}" title="${esc(job.title)}">${esc(job.title)}</button>
-        <span class="job-row__meta">${esc(job.company || "未知公司")} · ${esc(job.location || "未知城市")} · ${esc(formatSalary(job))}</span>
+        <span class="job-row__meta">${esc(job.company || "未知公司")} · ${esc(job.location || "未知城市")} · ${esc(formatSalary(job))} ${jobSourceBadge(job)}</span>
         ${prematchBadgeHtml(job)}
       </div>
       <div class="job-row__cell job-row__match">${leadBadge}</div>
@@ -2828,6 +2840,11 @@ export const INTERVIEW_STAGES = ["一面", "二面", "HR面", "谈薪", "笔试"
 export function jobSourceUrl(job) {
   if (!job || typeof job !== "object") return "";
   return String(job.source_url || job.jd_url || "").trim();
+}
+
+export function jobSourceBadge(job) {
+  if (!job || job.source_type !== "capture") return "";
+  return '<span class="badge badge-teal" data-source-badge="capture" title="通过书签捕获入库">书签捕获</span>';
 }
 
 export function jobApplyLinkHtml(job) {

@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from ..batch import BatchAlignStore
 from ..cache import ContentCache
+from ..capture_store import CaptureStore
 from ..config import EnvSettings
 from ..engine.llm_nodes import LLMNodeStore
 from ..jobs import JobRegistry, resolve_data_dir
@@ -106,6 +107,9 @@ class AppContext:
             db_path=self._env_settings.resualign_job_db or None
         )
         self._jobs = JobLibraryStore(
+            db_path=self._env_settings.resualign_job_db or None
+        )
+        self._capture_store = CaptureStore(
             db_path=self._env_settings.resualign_job_db or None
         )
         self._settings_store = SettingsStore(

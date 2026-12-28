@@ -123,6 +123,34 @@ class LocalIngestRequest(BaseModel):
     # agent = 浏览器端通用岗位页 Agent（collector 0.2.0 自动提取）。
     site: Literal["shixiseng", "universal", "agent"] = "universal"
 
+
+class CaptureRequest(BaseModel):
+    """Raw page snapshot posted by the generic capture bookmarklet."""
+
+    title: str = ""
+    url: str = ""
+    text: str = ""
+
+
+class CaptureConfirmRequest(BaseModel):
+    """User-edited fields accepted by the capture confirmation page."""
+
+    title: str | None = Field(default=None, max_length=_TITLE_MAX)
+    company: str | None = Field(default=None, max_length=_COMPANY_MAX)
+    location: str | None = Field(default=None, max_length=_LOCATION_MAX)
+    salary_text: str | None = Field(default=None, max_length=_SALARY_TEXT_MAX)
+    education: str | None = Field(default=None, max_length=100)
+    graduation: str | None = Field(default=None, max_length=100)
+    salary_min: float | None = None
+    salary_max: float | None = None
+    salary_currency: str | None = None
+    jd_text: str | None = None
+    job_function: str | None = None
+    seniority: str | None = None
+    force: bool = False
+    signals: dict[str, Any] | None = None
+
+
 _LLM_KEY_MAX = 2_000
 
 

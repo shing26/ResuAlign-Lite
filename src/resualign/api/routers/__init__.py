@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from . import (
     analyze,
     auth,
+    capture,
     health,
     jobs,
     kanban,
@@ -23,6 +24,7 @@ router.include_router(jobs.router)
 router.include_router(rules.router)
 router.include_router(kanban.router)
 router.include_router(auth.router)
+router.include_router(capture.router)
 router.include_router(resumes.router)
 router.include_router(settings.router)
 router.include_router(nodes.router)

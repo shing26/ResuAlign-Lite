@@ -82,6 +82,7 @@ import {
   setCanvasRenderHook,
 } from "./kanban.js";
 import { renderJobHall, syncJobHallFromHash } from "./job-hall.js";
+import { renderCaptureView } from "./capture-view.js";
 import {
   applyAcceptedDiffsToDraft,
   applyDiffToDraft,
@@ -201,6 +202,7 @@ function celebrateOffer(job) {
 const ROUTE_LABELS = {
   resume: "简历中心",
   jobs: "职位",
+  capture: "书签捕获",
   workspace: "对齐工作台",
   settings: "系统设置",
   dashboard: "驾驶舱",
@@ -213,6 +215,7 @@ const PAGE_META = {
   review: ["投递复盘", "每周投递节奏、停滞预警与归因对比"],
   workspace: ["对齐工作台", "看岗位、审改写建议、保存定稿"],
   jobs: ["职位", "粘贴 JD、筛选岗位与记录投递"],
+  capture: ["书签捕获", "核对捕获字段后确认入库"],
   resume: ["简历中心", "管理简历版本与体检结果"],
   settings: ["系统设置", "连接 AI 助手、配置节点与自动化规则"],
 };
@@ -453,6 +456,9 @@ async function handleRoute(app) {
       });
       break;
     }
+    case "capture":
+      await renderCaptureView(app, state.route.jobId);
+      break;
     case "job-hall": {
       /* #/job-hall 是合并前的入口，只做重定向别名；不保留第二套页面。 */
       applyJobsQuery();
@@ -990,8 +996,79 @@ function settingsMoreListHtml(settingsLoadFailed) {
     </div>`;
 }
 
+const CAPTURE_BOOKMARKLET_PATH = "/static/capture-bookmarklet.js?v=82";
+
+function captureBookmarkletHref(source, token) {
+  if (!source || !token) return "";
+  const origin =
+    window.location && /^https?:/i.test(window.location.protocol || "")
+      ? window.location.origin
+      : "";
+  if (!origin) return "";
+  const filled = String(source)
+    .replace(/__RESUALIGN_SERVER__/g, origin)
+    .replace(/__RESUALIGN_TOKEN__/g, String(token));
+  return `javascript:${encodeURIComponent(filled)}`;
+}
+
+function syncCaptureBookmarklet() {
+  const token = state.settings && state.settings.local_ingest_token;
+  const source = state.captureBookmarkletSource || "";
+  const href = captureBookmarkletHref(source, token);
+  $$("[data-capture-bookmarklet]").forEach((anchor) => {
+    if (href) {
+      anchor.setAttribute("href", href);
+      anchor.classList.remove("is-disabled");
+      anchor.setAttribute("aria-disabled", "false");
+    } else {
+      anchor.removeAttribute("href");
+      anchor.classList.add("is-disabled");
+      anchor.setAttribute("aria-disabled", "true");
+    }
+  });
+}
+
+function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
+  const ready = Boolean(source && token);
+  const href = captureBookmarkletHref(source, token);
+  const status = settingsLoadFailed
+    ? "设置读取失败，暂时无法生成书签；请刷新后重试。"
+    : !token
+      ? "本地摄入 Token 生成中，稍后即可拖拽书签。"
+      : !source
+        ? "书签脚本加载失败；请确认本地服务已启动后刷新。"
+        : "已就绪：把按钮拖到浏览器书签栏即可使用。";
+  return `<section class="panel capture-bookmarklet-card" data-capture-bookmarklet-panel>
+    <div class="panel-head">
+      <div>
+        <h2>书签捕获岗位</h2>
+        <p>任意招聘 / 企业官网页面 · 只读标题、URL 与可见正文</p>
+      </div>
+      <span class="badge ${ready ? "badge-green" : "badge-amber"}">${ready ? "可用" : "未就绪"}</span>
+    </div>
+    <div class="panel-body">
+      <p class="small muted">${esc(status)}</p>
+      <div class="capture-bookmarklet__actions">
+        <a class="btn btn-primary${ready ? "" : " is-disabled"}" data-capture-bookmarklet draggable="true" ${
+          href ? `href="${esc(href)}"` : 'aria-disabled="true"'
+        } title="拖到书签栏；在岗位页面选中 JD 正文后点击">${icon("bookmark", 16)} 拖到书签栏捕获岗位</a>
+        <button class="btn btn-outline btn-sm" type="button" data-action="copy-capture-bookmarklet" ${
+          ready ? "" : "disabled"
+        }>复制书签代码</button>
+      </div>
+      <ol class="capture-bookmarklet__steps small muted">
+        <li>把按钮拖到浏览器书签栏（Chrome / Edge / Firefox 均可）。</li>
+        <li>打开任意岗位页面；建议先划词选中 JD 正文，未选中则抓取页面可见正文。</li>
+        <li>点击书签后在确认页核对字段：低置信高亮、可改可删；确认后才入库，取消不产生岗位。</li>
+        <li>不读取 Cookie / 登录态，不含任何站点专用选择器；仅通过本机回环地址 + Token 提交。</li>
+      </ol>
+      <p class="small muted">旧的油猴脚本 / 扩展路径仍保留在专家模式，互不影响。</p>
+    </div>
+  </section>`;
+}
+
 async function renderSettingsView(app) {
-  const [settings, status, nodes, rules, roleBindings] = await Promise.all([
+  const [settings, status, nodes, rules, roleBindings, bookmarkletSource] = await Promise.all([
     api("/api/settings").catch(() => null),
     api("/api/settings/status").catch((error) => ({
       _degraded: true,
@@ -1000,6 +1077,14 @@ async function renderSettingsView(app) {
     api("/api/llm/nodes").catch(() => []),
     api("/api/automation/rules").catch(() => []),
     api("/api/settings/role-bindings").catch(() => null),
+    fetch(CAPTURE_BOOKMARKLET_PATH)
+      .then((response) => (response && response.ok ? response.text() : ""))
+      .then((text) =>
+        typeof text === "string" && text.includes("__RESUALIGN_TOKEN__")
+          ? text
+          : "",
+      )
+      .catch(() => ""),
   ]);
   /* Module 7: partition degradation. If /api/settings/status fails, the
    * main body still renders (node list derives status); the bento shows
@@ -1013,6 +1098,7 @@ async function renderSettingsView(app) {
    * 模板里的状态一律读 state.settingsStatus，避免两套兜底口径再次分叉。 */
   const settingsLoadFailed = !(settings && typeof settings === "object");
   state.settings = settingsLoadFailed ? {} : settings;
+  state.captureBookmarkletSource = bookmarkletSource || "";
   state.settingsStatus =
     status && typeof status === "object" ? status : { _degraded: true };
   const settingsAuthCard = settingsAuthCardHtml({
@@ -1151,6 +1237,11 @@ async function renderSettingsView(app) {
       <div class="settings-columns">
         <div class="settings-col settings-col--left">
           ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
+          ${captureBookmarkletCardHtml(
+            state.captureBookmarkletSource,
+            state.settings.local_ingest_token,
+            settingsLoadFailed,
+          )}
           ${balanceTierHtml(state.settingsStatus)}
           ${localDataCardHtml(state.settingsStatus, state.settings)}
           ${themePanelHtml(getThemeMode())}
@@ -2678,6 +2769,18 @@ const actions = {
     }
     copyTextToClipboard(token, "本地摄入 Token 已复制");
   },
+  "copy-capture-bookmarklet": () => {
+    const token = state.settings && state.settings.local_ingest_token;
+    const href = captureBookmarkletHref(
+      state.captureBookmarkletSource || "",
+      token,
+    );
+    if (!href) {
+      toast("书签尚未就绪，请刷新后重试", "error");
+      return;
+    }
+    copyTextToClipboard(href, "书签代码已复制，可粘贴为浏览器书签");
+  },
   "reset-local-ingest-token": async () => {
     const body = await api("/api/settings/local-ingest-token/reset", {
       method: "POST",
@@ -2687,7 +2790,8 @@ const actions = {
     }
     const node = $("[data-local-ingest-token]");
     if (node) node.textContent = body.local_ingest_token;
-    toast("本地摄入 Token 已重置，请同步更新油猴脚本", "success");
+    syncCaptureBookmarklet();
+    toast("本地摄入 Token 已重置，请同步更新油猴脚本并重新拖入捕获书签", "success");
   },
   /* Sprint 5 T2: LLM 节点管理（新增 / 编辑 / 测试 / 激活 / 删除）。 */
   "llm-node-add": () => {

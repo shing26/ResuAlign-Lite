@@ -28,6 +28,7 @@ def test_registry_covers_every_stage():
         prompt_versions.BULLET_REWRITE,
         prompt_versions.TAILOR,
         prompt_versions.STRATEGY,
+        prompt_versions.CAPTURE_PARSE,
     }
     for stage in prompt_versions.STAGES:
         assert prompt_versions.get_prompt_version(stage)

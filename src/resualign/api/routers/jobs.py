@@ -531,6 +531,20 @@ def get_library_job(job_id: str, user: dict[str, Any]=Depends(get_current_user))
     """Return one library job, falling back to an analysis job snapshot."""
     job = context._jobs.get_job(user['user_id'], job_id)
     if job is not None:
+        capture_store = getattr(context, '_capture_store', None)
+        if capture_store is not None:
+            snapshot = capture_store.find_by_job(user['user_id'], job_id)
+            if snapshot is not None:
+                job['capture'] = {
+                    'capture_id': snapshot['capture_id'],
+                    'url': snapshot.get('url') or '',
+                    'page_title': snapshot.get('page_title') or '',
+                    'source': snapshot.get('source') or 'capture',
+                    'status': snapshot.get('status') or '',
+                    'raw_text': snapshot.get('raw_text') or '',
+                    'confirmed': snapshot.get('confirmed'),
+                    'created_at': snapshot.get('created_at'),
+                }
         job = _clean_job_diff_placeholders(job)
         job["match_stale"] = _match_stale(user['user_id'], job)
         prematch = _prematch_for(user['user_id'], job, {})
