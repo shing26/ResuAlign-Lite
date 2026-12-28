@@ -52,7 +52,8 @@
     "/api/jobs/{job_id}/final-draft/versions/{version}/diff",
     "/api/jobs/{job_id}/application",
     "/api/jobs/{job_id}/timeline",
-    "/api/analytics/application-funnel"
+    "/api/analytics/application-funnel",
+    "/api/jobs/{job_id}/resume-strategy"
   ],
   "operations": [],
   "schemas": [

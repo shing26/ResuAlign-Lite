@@ -17508,3 +17508,56 @@ select,
     }
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* RA-STRATEGY-1: workbench strategy card                              */
+/* ------------------------------------------------------------------ */
+.strategy-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
+.strategy-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 6px;
+}
+
+.strategy-card__head .context-kicker {
+  margin-right: auto;
+}
+
+.strategy-card__body {
+  padding: 0 14px 12px;
+}
+
+.strategy-card__row {
+  margin-top: 8px;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.strategy-card__row > p {
+  margin: 2px 0 0;
+}
+
+.strategy-card__list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.strategy-card__list li {
+  margin: 2px 0;
+}
+
+.strategy-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}

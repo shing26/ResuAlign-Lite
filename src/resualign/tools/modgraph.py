@@ -44,7 +44,7 @@ LAYERS = [
             "prematch",
             "evaluator", "classifier", "rules", "rule_diagnose",
             "local_fallback", "extractor", "parser", "resume_optimize",
-            "batch", "config",
+            "batch", "config", "strategy",
         ),
     ),
     (

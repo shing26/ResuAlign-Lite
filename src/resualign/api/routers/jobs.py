@@ -1,5 +1,6 @@
 
 import difflib
+import json
 import logging
 import re
 import threading
@@ -15,6 +16,7 @@ from ...jd_analysis import jd_context_summary
 from ...job_library.status_lifecycle import canonical_status
 from ...llm_usage import llm_tenant_context
 from ...prematch import compute_match_signals, prematch_enabled  # ADR-0064
+from ...strategy import build_resume_strategy  # RA-STRATEGY-1
 from ..deps import get_current_user, get_local_ingest_user
 from ..schemas import (
     FinalDraftRequest,
@@ -555,6 +557,95 @@ def best_resume_for_job(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Job not found") from exc
+
+
+@router.post('/api/jobs/{job_id}/resume-strategy')
+def job_resume_strategy(
+    job_id: str,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Read-only strategy suggestion for one job (RA-STRATEGY-1).
+
+    Returns the strategy object (complexity, direction composition, recommended
+    master + project count, coverage, intent/skill-order suggestions, risks).
+    Suggestion only: never writes ``workbench_resume_id``, never triggers
+    alignment, never changes job status. LLM failure/timeout/no-node degrades
+    to a conservative result (``degraded=true``) instead of blocking.
+    """
+    job = context._jobs.get_job(user['user_id'], job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail='Job not found')
+    jd_text = (job.get('jd_text') or '').strip()
+    if not jd_text:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                'message': '该岗位没有 JD 正文，无法生成策略建议。',
+                'code': 'no_jd_text',
+            },
+        )
+    resumes = context._resumes.list_master_resumes(user['user_id'])
+    if not resumes:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                'message': '当前账号还没有主简历，请先在「简历中心」创建后再查看策略。',
+                'code': 'no_master_resume',
+            },
+        )
+    profile_dict = job.get('jd_profile')
+    if isinstance(profile_dict, str):
+        try:
+            profile_dict = json.loads(profile_dict)
+        except (TypeError, ValueError):
+            profile_dict = None
+    classification = {
+        'job_function': job.get('job_function'),
+        'seniority': job.get('seniority'),
+        'tech_tags': job.get('tech_tags') or [],
+    }
+    quota = {'reserved': False, 'calls_before': 0}
+
+    def _reserve_strategy_quota() -> None:
+        # Called by build_resume_strategy only after its cache lookup misses,
+        # right before the LLM attempt: a cache hit never reserves a slot.
+        context.enforce_daily_llm_cap(user['user_id'])
+        quota['reserved'] = True
+        quota['calls_before'] = context._llm_usage.get_usage(
+            user['user_id']
+        )['calls']
+
+    def _release_strategy_quota_if_unused() -> None:
+        # Sync route: a reserved slot must be returned whenever no real LLM
+        # call was recorded (no usable node, inner cache hit, or failure
+        # before any provider attempt).
+        if not quota['reserved']:
+            return
+        quota['reserved'] = False
+        try:
+            usage = context._llm_usage.get_usage(user['user_id'])
+            if usage['calls'] == quota['calls_before'] and usage['reserves'] > 0:
+                context._llm_usage.release_call(user['user_id'])
+        except Exception:  # noqa: BLE001 - accounting must not mask a result
+            logger.exception(
+                'Failed to release strategy daily LLM slot for %s',
+                user['user_id'],
+            )
+
+    try:
+        return build_resume_strategy(
+            user['user_id'],
+            jd_text,
+            profile_dict=profile_dict,
+            classification=classification,
+            resumes=resumes,
+            node_store=context._llm_nodes,
+            cache=context._cache,
+            reserve_quota=_reserve_strategy_quota,
+        )
+    finally:
+        _release_strategy_quota_if_unused()
 
 
 @router.get('/api/jobs/{job_id}/snapshots')

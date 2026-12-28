@@ -110,6 +110,48 @@ class EvalScore(BaseModel):
     gap_coverage: float = 0.0
 
 
+class DirectionComposition(BaseModel):
+    """One direction in the JD composition (RA-STRATEGY-1)."""
+
+    direction: str = ""
+    weight: Literal["primary", "secondary"] = "primary"
+    evidence: list[str] = Field(default_factory=list)
+
+
+class ProjectCoverageItem(BaseModel):
+    """One project-coverage mapping on the recommended master resume."""
+
+    project: str = ""
+    direction: str = ""
+    reason: str = ""
+
+
+class ResumeStrategy(BaseModel):
+    """Structured LLM output for the resume-strategy stage (RA-STRATEGY-1).
+
+    Fields are fixed by contract; the validator in ``strategy.py`` applies
+    the decision rules (vocabulary, verbatim evidence, project/skill sourcing)
+    on top of this schema. ``recommended_master_resume_*`` may be empty when
+    no suitable master exists - never a fabricated project name.
+    """
+
+    complexity: Literal["single", "composite"] = "single"
+    direction_composition: list[DirectionComposition] = Field(
+        default_factory=list
+    )
+    recommended_project_count: int = 2
+    recommended_master_resume_id: Optional[str] = None
+    recommended_master_resume_title: Optional[str] = None
+    recommended_master_resume_note: str = ""
+    project_coverage: list[ProjectCoverageItem] = Field(default_factory=list)
+    intent_line_suggestion: str = ""
+    skill_order_suggestion: list[str] = Field(default_factory=list)
+    rationale: str = ""
+    risks: list[str] = Field(default_factory=list)
+    confidence: Literal["high", "medium", "low"] = "low"
+    degraded: bool = False
+
+
 # Aliases make the registry easy to consume both by domain name and by suffix.
 AnalysisModel = Analysis
 JDProfileModel = JDProfile
@@ -118,6 +160,10 @@ JDAnalysisModel = JDAnalysis
 ClassifierResultModel = ClassifierResult
 JdIntakeDecisionModel = JdIntakeDecision
 DiffItemModel = DiffItem
+DirectionCompositionModel = DirectionComposition
+ProjectCoverageItemModel = ProjectCoverageItem
+ResumeStrategyModel = ResumeStrategy
+ResumeStrategySchema = ResumeStrategy
 TailoredResumeModel = TailoredResume
 EvalScoreModel = EvalScore
 

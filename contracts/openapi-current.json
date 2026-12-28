@@ -1069,6 +1069,54 @@
         }
       }
     },
+    "/api/jobs/{job_id}/resume-strategy": {
+      "post": {
+        "summary": "Job Resume Strategy",
+        "description": "Read-only strategy suggestion for one job (RA-STRATEGY-1).\n\nReturns the strategy object (complexity, direction composition, recommended\nmaster + project count, coverage, intent/skill-order suggestions, risks).\nSuggestion only: never writes ``workbench_resume_id``, never triggers\nalignment, never changes job status. LLM failure/timeout/no-node degrades\nto a conservative result (``degraded=true``) instead of blocking.",
+        "operationId": "job_resume_strategy_api_jobs__job_id__resume_strategy_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/snapshots": {
       "get": {
         "summary": "List Application Snapshots",

@@ -55,6 +55,14 @@ let fallbackPollTimer = 0;
 let fallbackEtag = "";
 let alignmentStartedAt = 0;
 let workbenchJobs = [];
+/* RA-STRATEGY-1: strategy card fetches once per job (polling must not burn
+ * daily quota); "manual select" dismisses the card for this page session.
+ * The response is cached per job so a full canvas re-render (analysis
+ * completion / alignment updates) re-paints the card without another LLM
+ * call, and concurrent renders share a single in-flight request. */
+const dismissedStrategyJobs = new Set();
+const strategyResults = new Map();
+const strategyRequests = new Map();
 /* J10（审计 2026-10-22）：工作台岗位切换器的上限。原来是 limit=200，而库里
  * 有 318 个岗位 —— 118 个岗位在下拉里根本不存在，用户想「从我已有的岗位切
  * 过去」时找不到目标，会以为岗位丢了。提到 500 覆盖当前规模；真的顶到上限
@@ -513,6 +521,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
           <div class="wb-pane ${controlsActive ? "active" : ""}" data-wb-pane="controls-opt" data-wb-aux-pane="controls" data-controls-pane>
             <section class="pane-section pane-section--controls">
               <div class="pane-section__head"><h3>优化设置</h3><span class="small muted">主简历与对齐参数</span></div>
+              <div data-strategy-card-mount data-job-id="${esc(jobId)}"></div>
               ${alignmentControls(session, resumes, jobId)}
             </section>
           </div>
@@ -655,6 +664,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
   }
   renderCanvasExtras();
   hydrateDeliveryGuard(app, job, jobId);
+  mountStrategyCard(app, jobId);
   /* Sprint 2 T2: 每次画布重绘都同步 Live Sheet（SSE job.result / poll 终态 /
    * 采纳后整画布刷新都会走到这里）。增量 patch 只发生在已填充的 live pane
    * 上（见 syncLiveSheetDraft）；全新画布的 body 为空，这里做整栏填充。 */
@@ -676,6 +686,190 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
  * 「重新对齐」刻意手写而不是复用 workbenchPrimaryButtonHtml：那里给的是红实底
  * danger-solid 主按钮样式，放在这里会和「查看被拦截建议」抢主位；动作用同一个
  * run-alignment / go-resumes，不新增任何接口。 */
+/* ------------------------------------------------------------------ */
+/* RA-STRATEGY-1: workbench strategy card (read-only suggestions).    */
+/* ------------------------------------------------------------------ */
+function strategyAlternativeReason(strategy) {
+  const projectCount = Number(strategy && strategy.recommended_project_count) || 2;
+  const composite = strategy && strategy.complexity === "composite";
+  if (projectCount === 3) {
+    return composite
+      ? "2 个项目各覆盖一个方向，聚焦深写，避免铺太开。"
+      : "2 个项目聚焦主方向深写，证据更集中。";
+  }
+  return composite
+    ? "3 个项目分别覆盖两个方向，展示更全面。"
+    : "3 个项目可在素材充足时补充支撑，覆盖更广。";
+}
+
+export function strategyCardHtml(strategy, jobId = "") {
+  const s = strategy || {};
+  const degraded = Boolean(s.degraded);
+  const complexity =
+    s.complexity === "composite" ? "复合方向" : "单一方向";
+  const directions = Array.isArray(s.direction_composition)
+    ? s.direction_composition
+    : [];
+  const projectCount = Number(s.recommended_project_count) || 2;
+  const hasMaster = Boolean(s.recommended_master_resume_id);
+  const masterTitle = s.recommended_master_resume_title || "";
+  const masterNote = s.recommended_master_resume_note || "";
+  const coverage = Array.isArray(s.project_coverage)
+    ? s.project_coverage
+    : [];
+  const skills = Array.isArray(s.skill_order_suggestion)
+    ? s.skill_order_suggestion
+    : [];
+  const risks = Array.isArray(s.risks) ? s.risks : [];
+  const lowConfidence = s.confidence === "low" || degraded;
+  const directionItems = directions
+    .map((d) => {
+      const label = d.weight === "primary" ? "主方向" : "次方向";
+      const evidence = Array.isArray(d.evidence)
+        ? d.evidence.map((phrase) => `“${esc(phrase)}”`).join("、")
+        : "";
+      return `<li><b>${label}：</b>${esc(d.direction)}${evidence ? `<span class="small muted"> ${evidence}</span>` : ""}</li>`;
+    })
+    .join("");
+  const coverageItems = coverage
+    .map(
+      (item) =>
+        `<li>${esc(item.project)}（${esc(item.direction)}）—— ${esc(item.reason || "")}</li>`,
+    )
+    .join("");
+  return `
+    <section class="strategy-card" data-strategy-card>
+      <div class="strategy-card__head">
+        <span class="context-kicker">岗位策略</span>
+        <span class="badge ${degraded ? "badge-amber" : "badge-green"}" data-strategy-complexity>${esc(complexity)}</span>
+        ${degraded ? '<span class="badge badge-amber" data-strategy-degraded>降级建议，仅供参考</span>' : ""}
+      </div>
+      <div class="strategy-card__body">
+        ${directionItems ? `<div class="strategy-card__row"><span class="small muted">方向构成</span><ul class="strategy-card__list">${directionItems}</ul></div>` : ""}
+        <div class="strategy-card__row">
+          <span class="small muted">推荐底稿</span>
+          ${hasMaster
+            ? `<p data-strategy-master>《${esc(masterTitle)}》 · 建议 ${projectCount} 个项目${projectCount === 2 ? " 深写" : " 组织"}</p>`
+            : `<p class="small muted" data-strategy-master-empty>${esc(masterNote || "暂无推荐底稿")}</p>`}
+          ${coverageItems ? `<ul class="strategy-card__list">${coverageItems}</ul>` : ""}
+        </div>
+        ${s.intent_line_suggestion
+          ? `<div class="strategy-card__row"><span class="small muted">意向行建议</span><p>${esc(s.intent_line_suggestion)}</p></div>`
+          : ""}
+        ${skills.length
+          ? `<div class="strategy-card__row"><span class="small muted">技能顺序建议</span><p>${skills.map((name) => esc(name)).join(" → ")}</p></div>`
+          : ""}
+        ${s.rationale
+          ? `<div class="strategy-card__row"><span class="small muted">策略理由</span><p>${esc(s.rationale)}</p></div>`
+          : ""}
+        ${risks.length
+          ? `<div class="strategy-card__row"><span class="small muted">风险提示</span><p>${risks.map((item) => esc(item)).join("；")}</p></div>`
+          : ""}
+        ${lowConfidence
+          ? `<div class="strategy-card__row"><span class="small muted">备选方案</span><p>${projectCount === 2 ? "3" : "2"} 个项目：${esc(strategyAlternativeReason(s))}</p></div>`
+          : ""}
+        <div class="strategy-card__actions">
+          <button type="button" class="btn btn-primary btn-sm" data-strategy-adopt ${hasMaster ? "" : "disabled"} title="${hasMaster ? "把推荐底稿填入下方主简历选择器" : "暂无推荐底稿"}">采用推荐</button>
+          <button type="button" class="btn btn-outline btn-sm" data-strategy-dismiss>手动选择</button>
+          <span class="small muted" data-strategy-status></span>
+        </div>
+      </div>
+    </section>`;
+}
+
+function wireStrategyCardActions(mount, jobId, strategy) {
+  const adopt = mount.querySelector("[data-strategy-adopt]");
+  const dismiss = mount.querySelector("[data-strategy-dismiss]");
+  const statusEl = mount.querySelector("[data-strategy-status]");
+  if (adopt) {
+    adopt.addEventListener("click", () => {
+      const resumeId = strategy && strategy.recommended_master_resume_id;
+      if (!resumeId) return;
+      const select = $("[data-form='split-align'] [name='master_resume_id']");
+      if (select) {
+        select.value = resumeId;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        if (statusEl) statusEl.textContent = "已采用推荐底稿；运行对齐仍由你手动触发。";
+        try {
+          localStorage.setItem("resualign.currentResumeId", resumeId);
+        } catch {
+          /* storage unavailable: the selector is already filled */
+        }
+      }
+    });
+  }
+  if (dismiss) {
+    dismiss.addEventListener("click", () => {
+      dismissedStrategyJobs.add(jobId);
+      mount.innerHTML =
+        '<p class="small muted" data-strategy-dismissed>已忽略策略建议，可手动选择底稿。</p>';
+    });
+  }
+}
+
+function renderDismissedStrategy(mount) {
+  if (mount.dataset.strategyState === "dismissed") return;
+  mount.innerHTML =
+    '<p class="small muted" data-strategy-dismissed>已忽略策略建议，可手动选择底稿。</p>';
+  mount.dataset.strategyState = "dismissed";
+}
+
+function loadStrategyResult(jobId) {
+  if (strategyResults.has(jobId)) {
+    return Promise.resolve(strategyResults.get(jobId));
+  }
+  if (!strategyRequests.has(jobId)) {
+    const request = api(
+      `/api/jobs/${encodeURIComponent(jobId)}/resume-strategy`,
+      { method: "POST" },
+    )
+      .then((strategy) => ({ ok: true, strategy }))
+      .catch(() => ({ ok: false }))
+      .then((result) => {
+        strategyResults.set(jobId, result);
+        strategyRequests.delete(jobId);
+        return result;
+      });
+    strategyRequests.set(jobId, request);
+  }
+  return strategyRequests.get(jobId);
+}
+
+export async function mountStrategyCard(app, jobId = "") {
+  const mount = $("[data-strategy-card-mount]", app);
+  if (!mount || !jobId) return;
+  if (dismissedStrategyJobs.has(jobId)) {
+    renderDismissedStrategy(mount);
+    return;
+  }
+  if (
+    mount.dataset.strategyState === "done" ||
+    mount.dataset.strategyState === "error"
+  ) {
+    return;
+  }
+  if (!strategyResults.has(jobId)) {
+    mount.innerHTML = '<p class="small muted">策略建议生成中…</p>';
+  }
+  const result = await loadStrategyResult(jobId);
+  /* The canvas may have re-rendered while the request was in flight; paint
+     into the live mount instead of the detached one. */
+  const liveMount = $("[data-strategy-card-mount]", app) || mount;
+  if (dismissedStrategyJobs.has(jobId)) {
+    renderDismissedStrategy(liveMount);
+    return;
+  }
+  if (result.ok) {
+    liveMount.innerHTML = strategyCardHtml(result.strategy, jobId);
+    liveMount.dataset.strategyState = "done";
+    wireStrategyCardActions(liveMount, jobId, result.strategy);
+  } else {
+    liveMount.innerHTML =
+      '<p class="small muted" data-strategy-error>策略建议暂不可用，不影响手动选择底稿与运行对齐。</p>';
+    liveMount.dataset.strategyState = "error";
+  }
+}
+
 function mobileActionBarHtml(
   resumes,
   alignmentRunning,

@@ -26,6 +26,7 @@ RESUME_PROFILE = "resume_profile"
 RESUME_POLISH = "resume_polish"
 BULLET_REWRITE = "bullet_rewrite"
 TAILOR = "tailor"
+STRATEGY = "strategy"
 
 # Registry: stage -> prompt version. Keep this table the only place a stage
 # version is declared; modules re-export their constant from here.
@@ -76,6 +77,8 @@ _PROMPT_VERSIONS: dict[str, str] = {
     # 变更点：编辑方向必须绑定可在简历原文逐字定位的证据，缺证据时
     # 显式无安全改写，不得补写证据。
     TAILOR: "v5",
+    # RA-STRATEGY-1（2026-12-28）：JD 方向构成与底稿策略分析（只建议不写回）。
+    STRATEGY: "v1",
 }
 
 STAGES: tuple[str, ...] = tuple(_PROMPT_VERSIONS)
