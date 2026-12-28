@@ -1,0 +1,677 @@
+"""JD direction composition and base-draft strategy suggestion (RA-STRATEGY-1).
+
+A read-only strategy layer ahead of the alignment loop: judge whether the JD
+is single-direction or composite, recommend a master resume and a project
+count, and explain every direction with JD-verbatim evidence phrases. This
+module never writes back: it does not touch ``workbench_resume_id``, does not
+trigger alignment, and does not change job status.
+
+Decision rules are written into both the prompt and the validator (double
+insurance): default to a single direction; only classify as composite when a
+secondary direction has >= 2 independent JD signals or the JD explicitly
+requires cross-direction duty; insufficient evidence degrades to ``single``
+with ``confidence=low`` and an entry in ``risks``. Project names may only come
+from the recommended master's original headings; skill suggestions may only
+reorder skills already present in the resume; evidence phrases must be
+verbatim in the JD. Anything that fails validation is dropped and the result
+is marked ``degraded`` - never silently kept.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from .engine.llm import _structured_or_json
+from .engine.role_router import call_with_role
+from .llm_usage import llm_tenant_context
+from .prematch import detect_skills
+from .prompt_versions import STRATEGY as _STRATEGY_STAGE
+from .prompt_versions import get_prompt_version
+from .schema_registry import ResumeStrategySchema
+
+logger = logging.getLogger(__name__)
+
+STRATEGY_PROMPT_VERSION = get_prompt_version(_STRATEGY_STAGE)
+
+# Direction vocabulary v1 (fixed, documented in ADR-0071). Anything outside
+# the vocabulary normalises to "其他" - the module never invents new words.
+DIRECTION_VOCABULARY: tuple[str, ...] = (
+    "AI 应用/Agent",
+    "Java 后端",
+    "Python 后端",
+    "前端/全栈",
+    "测试开发",
+    "数据",
+    "产品",
+    "其他",
+)
+
+# Matching fragments for each vocabulary term (space-insensitive). These are
+# only for normalization; the LLM is instructed to emit exact vocabulary terms.
+_DIRECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "AI 应用/Agent": ("ai应用", "ai agent", "agent", "人工智能应用"),
+    "Java 后端": ("java后端", "java"),
+    "Python 后端": ("python后端", "python"),
+    "前端/全栈": ("前端/全栈", "前端开发", "全栈开发", "前端", "全栈"),
+    "测试开发": ("测试开发", "测试"),
+    "数据": ("数据",),
+    "产品": ("产品",),
+    "其他": ("其他",),
+}
+
+_COMPLEXITY_CHOICES = ("single", "composite")
+_WEIGHT_CHOICES = ("primary", "secondary")
+_PROJECT_COUNT_CHOICES = (2, 3)
+_CONFIDENCE_CHOICES = ("high", "medium", "low")
+
+# Explicit cross-direction duty phrases: one such phrase in the JD counts as
+# composite evidence independent of the per-direction signal count.
+_CROSS_DIRECTION_PHRASES = (
+    "同时负责",
+    "兼顾",
+    "跨方向",
+    "横跨",
+    "端到端负责",
+    "both",
+)
+
+# Keyword rules for the deterministic degrade path (classification result +
+# keyword scan). Priority order: the first vocabulary term found verbatim in
+# the JD wins; falls back to the classifier's job_function when nothing hits.
+_KEYWORD_DIRECTION_ORDER: tuple[str, ...] = (
+    "AI 应用",
+    "Agent",
+    "Java",
+    "Python",
+    "前端",
+    "全栈",
+    "测试开发",
+    "测试",
+    "数据",
+    "产品",
+)
+
+_RESUME_CONTENT_CAP = 6000
+_MAX_RESUMES = 8
+
+# Resume heading-like lines that are generic section names, not project
+# titles. A project title must be a real heading that is not one of these.
+_TOP_LEVEL_SECTION_RE = re.compile(
+    r"^\s*(专业技能|技能|技术栈|工作经历|工作经验|项目经历|项目经验|"
+    r"教育背景|教育经历|自我评价|荣誉|证书|"
+    r"summary|education|work\s+experience|projects?|skills|"
+    r"certifications?|awards?)\s*$",
+    re.IGNORECASE,
+)
+_MARKDOWN_HEADING_RE = re.compile(r"^\s*#{2,6}\s+(.+?)\s*$")
+_BOLD_HEADING_RE = re.compile(r"^\s*\*\*(.+?)\*\*\s*$")
+
+
+# --------------------------------------------------------------------------- #
+# small helpers
+# --------------------------------------------------------------------------- #
+def _space_insensitive(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def normalize_direction(value: str | None) -> str:
+    """Map a raw direction name onto the fixed vocabulary.
+
+    Exact vocabulary match first (space-insensitive, case-insensitive), then
+    the fixed alias fragments in vocabulary order; anything else becomes
+    "其他". The module never returns a direction that is not in
+    ``DIRECTION_VOCABULARY``.
+    """
+    raw = _space_insensitive(str(value or ""))
+    if not raw:
+        return "其他"
+    for term in DIRECTION_VOCABULARY:
+        if _space_insensitive(term) == raw:
+            return term
+    for term in DIRECTION_VOCABULARY:
+        for alias in _DIRECTION_ALIASES.get(term, ()):
+            if alias in raw:
+                return term
+    return "其他"
+
+
+def _normalize_weight(value: str | None) -> str:
+    normalized = str(value or "").strip().lower()
+    return normalized if normalized in _WEIGHT_CHOICES else "secondary"
+
+
+def _verbatim_evidence(value: Any, jd_text: str, limit: int = 3) -> list[str]:
+    """Keep only evidence phrases that appear verbatim in the JD."""
+    seen: list[str] = []
+    if not isinstance(value, list):
+        value = [value]
+    for item in value:
+        phrase = str(item or "").strip()
+        if not phrase:
+            continue
+        if phrase in jd_text and phrase not in seen:
+            seen.append(phrase)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+def _resume_skills(content: str) -> list[str]:
+    """Canonical vocabulary skills present in the resume (verbatim-backed)."""
+    return detect_skills(content or "")
+
+
+def _resume_has_skill(content: str, skill: str) -> bool:
+    return bool(skill and str(skill).strip() in (content or ""))
+
+
+def project_titles(content: str) -> list[str]:
+    """Project/section titles from the master resume's original headings.
+
+    Only heading-like lines (markdown ``##``-level lines or standalone
+    ``**bold**`` lines) that are not generic top-level section names count;
+    an H1 line is treated as the resume owner's name, not a project title.
+    This is the only source a ``project_coverage`` entry may name - the
+    module never invents project names.
+    """
+    titles: list[str] = []
+    seen: set[str] = set()
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = _MARKDOWN_HEADING_RE.match(line) or _BOLD_HEADING_RE.match(line)
+        if match is None:
+            continue
+        title = match.group(1).strip()
+        if not title or _TOP_LEVEL_SECTION_RE.match(title):
+            continue
+        if title in seen:
+            continue
+        seen.add(title)
+        titles.append(title)
+    return titles
+
+
+def _cache_content(jd_text: str, resumes: list[dict[str, Any]]) -> str:
+    """Composite cache content: JD body + the master-resume collection.
+
+    Any change to the JD text or to any master resume (title/content) changes
+    the digest, which is what makes the cache key carry the "master resume
+    collection version" required by the contract. Prompt version and model
+    are separate cache dimensions in ``ContentCache``.
+    """
+    collection = [
+        {
+            "resume_id": resume.get("resume_id"),
+            "title": resume.get("title"),
+            "content": resume.get("content"),
+        }
+        for resume in resumes
+    ]
+    return jd_text + "\n<<RESUMES>>\n" + json.dumps(
+        collection, ensure_ascii=False, sort_keys=True
+    )
+
+
+def _profile_summary(profile_dict: dict[str, Any] | None) -> str:
+    profile = profile_dict or {}
+    parts: list[str] = []
+    for key, label in (
+        ("must_have_skills", "硬技能"),
+        ("business_scenarios", "业务场景"),
+        ("soft_skills", "软技能"),
+    ):
+        values = profile.get(key) or []
+        if values:
+            parts.append(f"{label}：{'、'.join(str(v) for v in values)}")
+    return "；".join(parts) or "暂无结构化画像"
+
+
+def _user_message(
+    jd_text: str,
+    profile_dict: dict[str, Any] | None,
+    classification: dict[str, Any] | None,
+    resumes: list[dict[str, Any]],
+) -> str:
+    classification = classification or {}
+    resume_lines = []
+    for resume in resumes[:_MAX_RESUMES]:
+        content = (resume.get("content") or "").strip()[:_RESUME_CONTENT_CAP]
+        resume_lines.append(
+            f"- resume_id: {resume.get('resume_id')}\n"
+            f"  标题: {resume.get('title') or ''}\n"
+            f"  内容:\n{content}"
+        )
+    return (
+        "## 岗位 JD 原文\n"
+        f"{jd_text}\n\n"
+        "## 已有 JD 画像（复用，勿重复抽取）\n"
+        f"{_profile_summary(profile_dict)}\n\n"
+        "## 已有岗位分类（复用）\n"
+        f"职能: {classification.get('job_function') or '未知'}；"
+        f"级别: {classification.get('seniority') or '未知'}；"
+        f"技术标签: {'、'.join(str(t) for t in classification.get('tech_tags') or []) or '无'}\n\n"
+        "## 本账号主简历列表（标题与内容，只读）\n"
+        + ("\n".join(resume_lines) if resume_lines else "（无主简历）")
+    )
+
+
+# --------------------------------------------------------------------------- #
+# validation (second line of defence behind the prompt rules)
+# --------------------------------------------------------------------------- #
+def _composite_evidence_sufficient(
+    directions: list[dict[str, Any]], jd_text: str
+) -> bool:
+    """Composite requires >=2 directions and >=2 secondary signals or an
+    explicit cross-direction duty phrase in the JD."""
+    if len(directions) < 2:
+        return False
+    secondaries = [d for d in directions if d["weight"] == "secondary"]
+    if not secondaries:
+        return False
+    if any(len(d.get("evidence") or []) >= 2 for d in secondaries):
+        return True
+    lowered = jd_text.lower()
+    return any(phrase.lower() in lowered for phrase in _CROSS_DIRECTION_PHRASES)
+
+
+def _resolve_recommended_master(
+    raw_id: Any,
+    raw_title: Any,
+    resumes: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, bool]:
+    """Resolve the LLM's pick against the tenant's resume list.
+
+    Accepts the exact resume_id first, then an exact title match. Returns
+    ``(master, ok)`` where ``ok=False`` means the pick did not resolve.
+    """
+    if not resumes:
+        return None, False
+    by_id = {str(r.get("resume_id") or ""): r for r in resumes}
+    if raw_id:
+        master = by_id.get(str(raw_id))
+        if master is not None:
+            return master, True
+    if raw_title:
+        for master in resumes:
+            if str(master.get("title") or "") == str(raw_title):
+                return master, True
+    return None, False
+
+
+def _validate_and_normalize(
+    raw: dict[str, Any],
+    jd_text: str,
+    resumes: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Apply the fixed decision rules to the LLM output.
+
+    Anything that fails validation is dropped or downgraded and the result is
+    marked ``degraded``; invalid entries are never silently kept.
+    """
+    degraded = False
+
+    # 1. complexity: default single; composite only when evidence suffices.
+    complexity = (
+        str(raw.get("complexity") or "").strip()
+        if str(raw.get("complexity") or "").strip() in _COMPLEXITY_CHOICES
+        else "single"
+    )
+
+    # 2. direction_composition: vocabulary + verbatim evidence, weights.
+    directions: list[dict[str, Any]] = []
+    raw_directions = raw.get("direction_composition") or []
+    if isinstance(raw_directions, list):
+        for item in raw_directions:
+            if not isinstance(item, dict):
+                degraded = True
+                continue
+            raw_evidence = item.get("evidence") or []
+            if not isinstance(raw_evidence, list):
+                raw_evidence = [raw_evidence]
+            evidence = _verbatim_evidence(item.get("evidence"), jd_text)
+            if len(evidence) < len(raw_evidence):
+                degraded = True
+            direction = normalize_direction(str(item.get("direction") or ""))
+            if not evidence:
+                degraded = True
+                continue
+            directions.append(
+                {
+                    "direction": direction,
+                    "weight": _normalize_weight(item.get("weight")),
+                    "evidence": evidence,
+                }
+            )
+    if not directions:
+        # No usable direction at all: fully conservative single/其他.
+        directions = [
+            {
+                "direction": "其他",
+                "weight": "primary",
+                "evidence": [],
+            }
+        ]
+        degraded = True
+    elif all(d["weight"] == "secondary" for d in directions):
+        for direction in directions:
+            direction["weight"] = "primary"
+    elif not any(d["weight"] == "primary" for d in directions):
+        directions[0]["weight"] = "primary"
+
+    # 3. project count: 2 or 3; default by complexity.
+    try:
+        project_count = int(raw.get("recommended_project_count") or 0)
+    except (TypeError, ValueError):
+        project_count = 0
+    if project_count not in _PROJECT_COUNT_CHOICES:
+        project_count = 3 if complexity == "composite" else 2
+        degraded = True
+
+    # 4. recommended master: resolve against the tenant's resumes; the picked
+    #    master must expose project titles or the recommendation is empty.
+    master, resolved = _resolve_recommended_master(
+        raw.get("recommended_master_resume_id"),
+        raw.get("recommended_master_resume_title"),
+        resumes,
+    )
+    if not resolved:
+        degraded = True
+    master_titles = project_titles(master["content"]) if master else []
+    no_project_titles = master is not None and not master_titles
+    if no_project_titles:
+        # 母版无项目标题：推荐为空并说明，不编造项目名；技能建议一并丢弃。
+        degraded = True
+        master = None
+        master_titles = []
+
+    # 5. project_coverage: names must be original headings of the master.
+    coverage: list[dict[str, Any]] = []
+    if master is not None and master_titles:
+        raw_coverage = raw.get("project_coverage") or []
+        if isinstance(raw_coverage, list):
+            for item in raw_coverage:
+                if not isinstance(item, dict):
+                    degraded = True
+                    continue
+                project = str(item.get("project") or "").strip()
+                if not project or project not in master_titles:
+                    degraded = True
+                    continue
+                coverage.append(
+                    {
+                        "project": project,
+                        "direction": normalize_direction(
+                            str(item.get("direction") or "")
+                        ),
+                        "reason": str(item.get("reason") or "").strip(),
+                    }
+                )
+    if master is not None and not master_titles and raw.get("project_coverage"):
+        degraded = True
+
+    # 6. skill_order_suggestion: only skills already present in the resume.
+    resume_content = master["content"] if master else ""
+    suggested: list[str] = []
+    raw_skills = raw.get("skill_order_suggestion") or []
+    if isinstance(raw_skills, list):
+        for skill in raw_skills:
+            name = str(skill or "").strip()
+            if not name:
+                degraded = True
+                continue
+            if not _resume_has_skill(resume_content, name):
+                degraded = True
+                continue
+            if name not in suggested:
+                suggested.append(name)
+
+    # 7. free-text fields.
+    rationale = str(raw.get("rationale") or "").strip()
+    if not rationale:
+        degraded = True
+        rationale = "根据岗位方向与主简历给出底稿与项目组织建议。"
+    risks_raw = raw.get("risks") or []
+    risks = [
+        str(risk).strip()
+        for risk in (risks_raw if isinstance(risks_raw, list) else [])
+        if str(risk).strip()
+    ]
+    confidence = (
+        str(raw.get("confidence") or "").strip()
+        if str(raw.get("confidence") or "").strip() in _CONFIDENCE_CHOICES
+        else "low"
+    )
+    intent_line = str(raw.get("intent_line_suggestion") or "").strip()
+    if not intent_line:
+        degraded = True
+
+    # 8. composite evidence gate: insufficient secondary evidence downgrades
+    #    to single with low confidence and an explicit risk entry.
+    if complexity == "composite" and not _composite_evidence_sufficient(
+        directions, jd_text
+    ):
+        complexity = "single"
+        degraded = True
+        confidence = "low"
+        note = "次方向证据不足（少于 2 条独立 JD 信号），已按单一方向处理。"
+        if note not in risks:
+            risks.append(note)
+
+    # Recommended-master explanation when empty.
+    if no_project_titles:
+        note = "所选主简历没有可识别的项目标题，暂不自动推荐底稿，避免编造项目名。"
+    elif master is None:
+        note = "没有合适的主简历：建议先在「简历中心」创建或完善主简历后再查看策略。"
+    else:
+        note = ""
+
+    return {
+        "complexity": complexity,
+        "direction_composition": directions,
+        "recommended_project_count": project_count,
+        "recommended_master_resume_id": master["resume_id"] if master else "",
+        "recommended_master_resume_title": master["title"] if master else "",
+        "recommended_master_resume_note": note,
+        "project_coverage": coverage,
+        "intent_line_suggestion": intent_line,
+        "skill_order_suggestion": suggested,
+        "rationale": rationale,
+        "risks": risks,
+        "confidence": confidence,
+        "degraded": degraded,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# LLM path and deterministic degrade
+# --------------------------------------------------------------------------- #
+def _keyword_direction(
+    jd_text: str, classification: dict[str, Any] | None
+) -> tuple[str, list[str]]:
+    """Keyword rule for the degrade path: first vocabulary hit wins."""
+    lowered = jd_text.lower()
+    for term in _KEYWORD_DIRECTION_ORDER:
+        term_lower = term.lower()
+        if term_lower in lowered:
+            index = lowered.find(term_lower)
+            start = index
+            phrase = jd_text[start : start + len(term)]
+            if term in jd_text:
+                phrase = term
+            return normalize_direction(term), [phrase] if phrase.strip() else []
+    job_function = str((classification or {}).get("job_function") or "")
+    if job_function:
+        direction = normalize_direction(job_function)
+        if direction != "其他":
+            return direction, []
+    return "其他", []
+
+
+def degraded_fallback(
+    jd_text: str,
+    classification: dict[str, Any] | None,
+    resumes: list[dict[str, Any]],
+    reason: str,
+) -> dict[str, Any]:
+    """Conservative advice when the LLM cannot be used (never blocks).
+
+    Defaults per contract: single direction, 2 projects, recommended master
+    empty, ``degraded=true``. The direction comes from the classification
+    result plus a keyword scan of the JD.
+    """
+    direction, evidence = _keyword_direction(jd_text, classification)
+    return {
+        "complexity": "single",
+        "direction_composition": [
+            {"direction": direction, "weight": "primary", "evidence": evidence}
+        ],
+        "recommended_project_count": 2,
+        "recommended_master_resume_id": "",
+        "recommended_master_resume_title": "",
+        "recommended_master_resume_note": (
+            "降级建议：模型暂不可用，未自动推荐底稿；请手动选择主简历后运行对齐。"
+        ),
+        "project_coverage": [],
+        "intent_line_suggestion": "",
+        "skill_order_suggestion": [],
+        "rationale": "模型暂不可用，按保守规则给出建议：单一方向、2 个项目深写。",
+        "risks": [reason or "模型暂不可用，建议人工核对方向判断与底稿选择。"],
+        "confidence": "low",
+        "degraded": True,
+    }
+
+
+def _strategy_llm(
+    client: Any,
+    *,
+    jd_text: str,
+    profile_dict: dict[str, Any] | None,
+    classification: dict[str, Any] | None,
+    resumes: list[dict[str, Any]],
+    cache: Any,
+    tenant: str,
+    model: str | None,
+) -> dict[str, Any]:
+    """Run the strategy LLM call (role-routed) with cache read/write."""
+    resolved_model = model or getattr(client, "model", "default")
+    cache_key = _cache_content(jd_text, resumes)
+    if cache is not None:
+        cached = cache.get(tenant, resolved_model, STRATEGY_PROMPT_VERSION, cache_key)
+        if cached is not None:
+            cached = dict(cached)
+            cached["cache_hit"] = True
+            return cached
+    raw = _structured_or_json(
+        client,
+        STRATEGY_PROMPT,
+        _user_message(jd_text, profile_dict, classification, resumes),
+        ResumeStrategySchema,
+        model=resolved_model,
+    )
+    strategy = _validate_and_normalize(raw, jd_text, resumes)
+    strategy["prompt_version"] = STRATEGY_PROMPT_VERSION
+    strategy["cache_hit"] = False
+    if cache is not None:
+        cache.put(tenant, resolved_model, STRATEGY_PROMPT_VERSION, cache_key, strategy)
+    return strategy
+
+
+def build_resume_strategy(
+    tenant_id: str,
+    jd_text: str,
+    profile_dict: dict[str, Any] | None = None,
+    classification: dict[str, Any] | None = None,
+    resumes: list[dict[str, Any]] | None = None,
+    node_store: Any = None,
+    cache: Any = None,
+    model: str = "",
+) -> dict[str, Any]:
+    """Produce a resume strategy for one job (read-only).
+
+    At most one LLM call: a cache hit (JD + master-resume collection + prompt
+    version + model) returns immediately with ``cache_hit=true``. LLM
+    failure/timeout/no-node degrades to ``degraded_fallback`` instead of
+    raising, so manual base-draft selection and alignment are never blocked.
+    Degraded results are not cached (a transient failure must not poison the
+    cache and block a later good run).
+    """
+    jd_text = (jd_text or "").strip()
+    resumes = [r for r in (resumes or []) if r and (r.get("content") or "").strip()]
+    classification = classification or {}
+    if not jd_text or not resumes:
+        reason = "缺少 JD 正文" if not jd_text else "本账号还没有主简历"
+        return degraded_fallback(jd_text, classification, resumes, reason)
+    if node_store is None:
+        return degraded_fallback(
+            jd_text, classification, resumes, "没有可用的模型节点"
+        )
+
+    cache_key = _cache_content(jd_text, resumes)
+    if cache is not None and model:
+        cached = cache.get(tenant_id, model, STRATEGY_PROMPT_VERSION, cache_key)
+        if cached is not None:
+            cached = dict(cached)
+            cached["cache_hit"] = True
+            return cached
+
+    try:
+        with llm_tenant_context(tenant_id):
+            result, _meta = call_with_role(
+                "profiler",
+                _strategy_llm,
+                node_store,
+                tenant_id,
+                fn_kwargs={
+                    "jd_text": jd_text,
+                    "profile_dict": profile_dict,
+                    "classification": classification,
+                    "resumes": resumes,
+                    "cache": cache,
+                    "tenant": tenant_id,
+                    "model": model or None,
+                },
+            )
+        return result
+    except Exception as exc:  # noqa: BLE001 - degrade, never block
+        logger.warning("resume strategy LLM failed for %s: %s", tenant_id, exc)
+        return degraded_fallback(
+            jd_text, classification, resumes, "模型调用失败，已降级为保守建议"
+        )
+
+
+STRATEGY_PROMPT = """PROMPT_VERSION: strategy/v1
+
+你是一名简历策略分析师。基于岗位 JD、已有 JD 画像与分类、本账号的主简历列表，给出底稿选择与项目组织策略。
+
+## 输出契约（只能输出一个 JSON 对象，字段固定，不得增减）
+键名固定：complexity / direction_composition / recommended_project_count / recommended_master_resume_id / recommended_master_resume_title / project_coverage / intent_line_suggestion / skill_order_suggestion / rationale / risks / confidence
+
+- complexity：只能是 "single"（单一方向）或 "composite"（复合方向）
+- direction_composition：数组，每项 {direction, weight, evidence}；direction 必须逐字取自方向词表；weight 只能是 "primary"/"secondary"；evidence 为 JD 原文逐字短语 1-3 条，必须能在 JD 原文中找到，不得改写、不得翻译
+- recommended_project_count：只能 2 或 3
+- recommended_master_resume_id：输入中某份主简历的 resume_id 逐字；没有合适母版时为 null
+- recommended_master_resume_title：所选主简历的标题逐字
+- project_coverage：数组，每项 {project, direction, reason}；project 必须逐字取自所选母版原文中的项目/章节标题，不得编造；direction 来自方向词表；reason 一句话理由
+- intent_line_suggestion：意向行建议，只使用 JD 与简历已有事实支撑的说法
+- skill_order_suggestion：数组，只能重排简历原文已有的技能，禁止新增
+- rationale：一句话总理由（复合且推荐 2 个项目时必须说明为什么双项目能覆盖各方向）
+- risks：数组，覆盖缺口或不确定项
+- confidence：只能是 "high"/"medium"/"low"
+
+## 方向词表 v1（固定，词表外方向归「其他」，不得自造新词）
+AI 应用/Agent、Java 后端、Python 后端、前端/全栈、测试开发、数据、产品、其他
+
+## 判定规则（写死，不得自由发挥）
+1. 默认偏单一方向；判复合必须有证据：次方向至少 2 条独立的 JD 信号，或 JD 明确要求跨方向职责；证据不足判单一且 confidence=low 并在 risks 说明。
+2. 单一方向 → 推荐 2 个项目深写。
+3. 复合方向 → 推荐 3 个项目，或 2 个项目各覆盖一个方向（rationale 必须说明为什么）。
+4. 项目名只能来自母版原文标题；技能只能来自简历已有技能；evidence 必须 JD 原文逐字可查。
+
+## 提交前自检
+- 11 个字段齐全、类型正确；方向均来自词表；evidence 均能在 JD 原文逐字找到；项目名均来自所选母版原文标题；技能建议均来自简历已有技能；
+- 只输出一个 JSON 对象，无 markdown fence，无解释文字。"""

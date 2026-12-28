@@ -27,6 +27,7 @@ def test_registry_covers_every_stage():
         prompt_versions.RESUME_POLISH,
         prompt_versions.BULLET_REWRITE,
         prompt_versions.TAILOR,
+        prompt_versions.STRATEGY,
     }
     for stage in prompt_versions.STAGES:
         assert prompt_versions.get_prompt_version(stage)
