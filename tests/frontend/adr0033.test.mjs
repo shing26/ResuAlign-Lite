@@ -98,8 +98,8 @@ test("UI templates no longer ship emoji glyphs (warning/check/cross)", () => {
 /* 静态缓存版本                                                        */
 /* ------------------------------------------------------------------ */
 
-test("index.html bumps static cache version to v=82", () => {
+test("index.html bumps static cache version to v=83", () => {
   const html = readStatic("index.html");
-  assert.match(html, /\/static\/styles\.css\?v=82/);
-  assert.match(html, /\/static\/app\/main\.js\?v=82/);
+  assert.match(html, /\/static\/styles\.css\?v=83/);
+  assert.match(html, /\/static\/app\/main\.js\?v=83/);
 });

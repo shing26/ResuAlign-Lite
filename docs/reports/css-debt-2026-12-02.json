@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-12-28T15:36:33.383Z",
+  "generatedAt": "2026-12-29T07:18:36.194Z",
   "files": {
-    "stylesCssBytes": 404396,
-    "stylesCssGzipBytes": 77991,
+    "stylesCssBytes": 408655,
+    "stylesCssGzipBytes": 78470,
     "appJsFiles": 19
   },
   "css": {
-    "ruleBlocks": 2533,
-    "atRuleBlocks": 178,
-    "selectorCount": 1995,
+    "ruleBlocks": 2559,
+    "atRuleBlocks": 179,
+    "selectorCount": 2019,
     "duplicateSelectorCount": 179,
     "duplicateSelectorGroups": 152,
     "duplicateSelectorsTop20": [
@@ -100,7 +100,7 @@
     "breakpoints": [
       [
         "(max-width: 640px)",
-        33
+        34
       ],
       [
         "(max-width: 900px)",

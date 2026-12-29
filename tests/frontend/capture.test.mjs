@@ -91,3 +91,64 @@ test("capture view only calls the icon factory with supported sizes and names", 
     assert.match(icons, new RegExp(`["']?${name}["']?\\s*:`), `unknown icon name: ${name}`);
   }
 });
+
+test("capture guidance leads with the value sentence, 3 plain steps and walkthrough", () => {
+  const main = read("main.js");
+  assert.match(main, /点一下书签，招聘页 JD 自动进 ResuAlign，不用复制粘贴。/);
+  assert.match(main, /<strong>拖书签到书签栏<\/strong>/);
+  assert.match(main, /<strong>打开岗位页选中 JD 文本<\/strong>/);
+  assert.match(main, /<strong>点书签回确认页核对入库<\/strong>/);
+  assert.match(main, /按住按钮拖到浏览器书签栏，松开即安装/);
+  assert.match(main, /data-action="copy-capture-bookmarklet"/);
+  assert.match(main, />复制代码<\/button>/);
+  assert.match(main, /书签栏没显示？/);
+  assert.match(main, /书签管理器/);
+  assert.match(main, /新建书签/);
+  assert.match(main, /data-capture-walkthrough/);
+  assert.match(main, /第一次用会看到什么（岗位页 → 捕获 → 确认页）/);
+});
+
+test("capture guidance keeps internal jargon inside the folded FAQ", () => {
+  const main = read("main.js");
+  const start = main.indexOf("function captureBookmarkletCardHtml(");
+  const end = main.indexOf("async function renderSettingsView(", start);
+  assert.ok(start > 0 && end > start, "capture card renderer should exist");
+  const card = main.slice(start, end);
+  const faqAt = card.indexOf('<details class="capture-bookmarklet__faq">');
+  assert.ok(faqAt > 0, "folded FAQ details must exist");
+  const firstScreen = card.slice(0, faqAt);
+  for (const term of ["Token", "127.0.0.1", "回环", "油猴", "专家模式"]) {
+    assert.ok(
+      !firstScreen.includes(term),
+      `internal term must stay out of first screen: ${term}`,
+    );
+  }
+  const faq = card.slice(faqAt);
+  for (const term of ["Token", "127.0.0.1", "/api/capture", "油猴", "专家模式"]) {
+    assert.ok(faq.includes(term), `FAQ should retain detail: ${term}`);
+  }
+});
+
+test("settings renders capture guidance before AI setup in the left column", () => {
+  const main = read("main.js");
+  const columnsAt = main.indexOf('<div class="settings-columns">');
+  const leftAt = main.indexOf('<div class="settings-col settings-col--left">', columnsAt);
+  assert.ok(columnsAt > 0 && leftAt > columnsAt, "settings columns should exist");
+  const captureAt = main.indexOf("captureBookmarkletCardHtml(", leftAt);
+  const llmAt = main.indexOf("simpleLlmSetupHtml(", leftAt);
+  assert.ok(captureAt > leftAt, "capture card should render in the left column");
+  assert.ok(llmAt > leftAt, "AI setup should render in the left column");
+  assert.ok(captureAt < llmAt, "capture guidance should precede AI setup");
+});
+
+test("user guide mirrors the revised capture guidance", () => {
+  const guide = readFileSync(join(here, "../../docs/user-guide.md"), "utf8");
+  assert.match(guide, /点一下书签，招聘页 JD 自动进 ResuAlign，不用复制粘贴。/);
+  assert.match(guide, /拖书签到书签栏/);
+  assert.match(guide, /打开岗位页选中 JD 文本/);
+  assert.match(guide, /点书签回确认页核对入库/);
+  assert.match(guide, /复制代码/);
+  assert.match(guide, /书签管理器/);
+  assert.match(guide, /岗位页 → 捕获 → 确认页/);
+  assert.match(guide, /说明 \/ FAQ/);
+});
