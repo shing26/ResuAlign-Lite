@@ -1,6 +1,7 @@
 # ADR-0072：通用捕获与确认入库（捕获/解析拆分、回环令牌边界、留档去重）
 
-- 状态：已采纳（2026-12-28，RA-INTAKE-1；v1.1 入口修订 2026-12-29，owner 裁决 e4997）
+- 状态：已采纳（2026-12-28，RA-INTAKE-1；v1.1 入口修订 2026-12-29 e4997；
+  v1.2 自动配对修订 2026-12-29，owner 反馈 e5014/e5016）
 - 关联：ADR-0057（采集器入库字段与去重修复）；ADR-0028（油猴采集器）；
   ADR-0071（岗位策略层）；#100（统一 JSON 错误形状）；#103（节点熔断）
 
@@ -32,12 +33,31 @@
   不读 Cookie / localStorage / sessionStorage 登录态，不绕登录墙或验证码，
   不把真实 JD / 简历 / 令牌 / 个人项目名写入仓库。
 
+## v1.2 修订（2026-12-29，owner 反馈 e5014/e5016）
+
+- **自动配对替代手动复制**：`resualign-collector.user.js`（0.5.0）在首次配置
+  或打开配置框时，通过本机 `GET /api/settings` 读取 `local_ingest_token` 并
+  自动保存到 `GM_setValue`（`ra_token`）；若从工作台页面打开，默认服务地址取
+  `location.origin`，否则用默认/上次保存值。配置框自动尝试获取 Token，保留
+  「从工作台自动获取 Token」按钮，手动填写与「连接自检」继续作为兜底。
+- **重置后自动刷新**：服务端重置 Token 后，脚本在下次捕获遇到 401 时自动
+  重新拉取 Token 并重试一次；自动刷新失败才清空本地 Token 并弹出配置框。
+- **设置页显眼化**：首屏「油猴捕获岗位」卡片直接显示 Token 状态与复制入口
+  （不再只藏在折叠的维护者工具区），引导文案改为「装脚本 → 自动配对（无需
+  复制 Token）→ 捕获」；书签备选保留全部功能。
+- **安全边界与其它语义不变**：不硬编码 Token、不读 Cookie /
+  localStorage / sessionStorage、Token 不进日志、不新增站点专用 DOM 选择器、
+  不绕登录墙或验证码；`/api/capture` 的确认、取消、去重、跨租户与 LLM 降级
+  语义，以及旧 `/api/jobs/local-ingest` 的行为均不变。
+
 ## 决策
 
 1. **捕获与解析拆分**：v1.1 主入口使用升级后的油猴脚本
    `resualign-collector.user.js`：通用页启发式 + JSON-LD 识别，配合划词 /
    区域 / 整页兜底，只读取页面标题、URL 与可见正文（优先选中文本），
-   `POST /api/capture` 暂存后由用户打开确认页。书签脚本
+   `POST /api/capture` 暂存后由用户打开确认页；脚本通过本机
+   `GET /api/settings` 自动获取并保存本地摄入 Token（`GM_setValue`），首次
+   无需手动复制，手动填写与连接自检仅作兜底。书签脚本
    `src/resualign/static/capture-bookmarklet.js` 保留为备选，只读取
    `document.title`、`location.href`、优先 `window.getSelection()`、否则
    `document.body.innerText`；两者都不读取 Cookie / localStorage /
@@ -97,7 +117,8 @@
 - 每次确认前至多新增 1 次 LLM 调用，同原文走缓存并受每日额度护栏约束；
   模型不可用时仍能手动完成入库。
 - 书签包含本机配对 Token；重置 Token 后需要重新把设置页按钮拖回书签栏。
-  这是本地工具可接受的边界，Token 不进入仓库与日志。
+  油猴脚本会通过本机 `GET /api/settings` 自动获取 Token，并在捕获遇到 401 时
+  自动重新拉取与重试，无需手动重填；Token 仍不进入仓库与日志。
 - 原始正文可能带页面导航或页脚杂音：确认页允许编辑 JD 正文，同时仍保留未
   编辑的原始快照用于回看。
 - 同公司 + 同岗位名可能误报为重复（不同城市/批次），因此「仍新建」始终可用，

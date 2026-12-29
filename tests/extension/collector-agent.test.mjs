@@ -24,30 +24,103 @@ function loadCollector(
     token = "tok",
     url = "http://example.com/job/1",
     captureId = "cap-test",
+    settingsToken = "auto-tok",
+    settingsStatus = 200,
+    settingsScript = null,
+    captureStatuses = null,
   } = {},
 ) {
   const window = new Window({ url });
   window.__GM = {};
+  const settingsQueue = Array.isArray(settingsScript)
+    ? settingsScript.slice()
+    : null;
+  const captureQueue = Array.isArray(captureStatuses)
+    ? captureStatuses.slice()
+    : null;
   window.GM_setValue = (k, v) => {
     window.__GM[k] = String(v);
   };
   window.GM_getValue = (k, d) => (k in window.__GM ? window.__GM[k] : d);
+  window.__RA_REQUESTS = [];
   window.__RA_POSTS = [];
   window.GM_xmlhttpRequest = (opts) => {
+    const method = String(opts.method || "GET").toUpperCase();
+    const headers = opts.headers || {};
+    window.__RA_REQUESTS.push({
+      method,
+      url: opts.url,
+      headers,
+      data: opts.data,
+    });
+    if (method === "GET") {
+      if (/\/api\/settings$/.test(String(opts.url || ""))) {
+        const planned =
+          settingsQueue && settingsQueue.length
+            ? settingsQueue.length > 1
+              ? settingsQueue.shift()
+              : settingsQueue[0]
+            : null;
+        const status =
+          planned && planned.status !== undefined
+            ? planned.status
+            : settingsStatus;
+        const tokenValue =
+          planned && "token" in planned ? planned.token : settingsToken;
+        setTimeout(() => {
+          if (!opts.onload) return;
+          if (status >= 200 && status < 300) {
+            opts.onload({
+              status,
+              responseText: JSON.stringify({
+                local_ingest_token: tokenValue,
+              }),
+            });
+          } else {
+            opts.onload({
+              status,
+              responseText: JSON.stringify({
+                detail: { reason: "unauthorized" },
+              }),
+            });
+          }
+        }, 0);
+        return;
+      }
+      setTimeout(() => {
+        if (opts.onload) {
+          opts.onload({
+            status: 200,
+            responseText: JSON.stringify({ status: "ok" }),
+          });
+        }
+      }, 0);
+      return;
+    }
     window.__RA_POSTS.push({
       url: opts.url,
-      token: (opts.headers || {})["X-ResuAlign-Token"],
+      token: headers["X-ResuAlign-Token"],
       payload: JSON.parse(opts.data || "{}"),
     });
+    const status =
+      captureQueue && captureQueue.length ? captureQueue.shift() : 200;
     setTimeout(() => {
-      if (opts.onload) {
+      if (!opts.onload) return;
+      if (status >= 200 && status < 300) {
         opts.onload({
-          status: 200,
+          status,
           responseText: JSON.stringify({
             capture_id: captureId,
             status: "pending",
             source: "capture",
             fields: {},
+          }),
+        });
+      } else {
+        opts.onload({
+          status,
+          responseText: JSON.stringify({
+            detail: { code: "invalid_token", reason: "Token 无效或已重置" },
           }),
         });
       }
@@ -76,6 +149,15 @@ async function waitForFeedback(window, text) {
     await new Promise((r) => setTimeout(r, 50));
   }
   return window.document.querySelector("[data-ra-feedback]");
+}
+
+async function waitFor(predicate, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  return predicate();
 }
 
 
@@ -530,5 +612,133 @@ test("agent: successful capture links to the workbench confirmation page", async
   assert.equal(
     link.getAttribute("href"),
     "http://127.0.0.1:8123/#/capture/cap%201",
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* v1.2 自动配对：从工作台获取 Token、手动兜底与 401 自动刷新             */
+/* ------------------------------------------------------------------ */
+
+const WORKBENCH_PAGE = `<!doctype html><html><head>
+<title>ResuAlign · 本地求职工作台</title></head><body></body></html>`;
+
+test("config: first-run modal auto-pairs token from the workbench origin", async () => {
+  const window = loadCollector(WORKBENCH_PAGE, {
+    server: "",
+    token: "",
+    url: "http://127.0.0.1:18123/#/settings",
+    settingsToken: "auto-tok",
+  });
+  const paired = await waitFor(
+    () =>
+      window.__GM.ra_token === "auto-tok" &&
+      window.__GM.ra_server === "http://127.0.0.1:18123",
+  );
+  assert.ok(paired, "token should be auto-paired and saved to GM storage");
+  const modal = window.document.querySelector("#resualign-collector-config");
+  assert.ok(modal, "config modal stays open for server confirmation");
+  assert.match(
+    String(modal.querySelector("#ra-selftest-result").textContent || ""),
+    /已自动配对/,
+  );
+  assert.equal(modal.querySelector("#ra-token").value, "auto-tok");
+  const settingsGets = window.__RA_REQUESTS.filter(
+    (req) =>
+      req.method === "GET" &&
+      req.url === "http://127.0.0.1:18123/api/settings",
+  );
+  assert.equal(settingsGets.length, 1);
+});
+
+test("config: manual token + save remains a fallback when auto pairing fails", async () => {
+  const window = loadCollector(PLAIN_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "",
+    settingsStatus: 401,
+  });
+  const failed = await waitFor(() => {
+    const status = window.document.querySelector("#ra-selftest-result");
+    return status && /未自动取到 Token/.test(String(status.textContent || ""));
+  });
+  assert.ok(failed, "auto-pair failure should be visible in the modal");
+  const modal = window.document.querySelector("#resualign-collector-config");
+  assert.ok(modal);
+  modal.querySelector("#ra-token").value = "manual-tok";
+  modal.querySelector("#ra-config-save").click();
+  assert.equal(window.__GM.ra_token, "manual-tok");
+  assert.equal(window.__GM.ra_server, "http://127.0.0.1:8123");
+  assert.equal(window.document.querySelector("#resualign-collector-config"), null);
+});
+
+test("config: 从工作台自动获取 Token button retries pairing on demand", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "old-tok",
+    settingsScript: [{ status: 500 }, { status: 200, token: "btn-tok" }],
+  });
+  window.document.querySelector("#ra-open-config").click();
+  const firstFailed = await waitFor(() => {
+    const status = window.document.querySelector("#ra-selftest-result");
+    return status && /未自动取到 Token/.test(String(status.textContent || ""));
+  });
+  assert.ok(firstFailed, "initial automatic attempt should report failure");
+  window.document.querySelector("#ra-config-autopair").click();
+  const retried = await waitFor(() => window.__GM.ra_token === "btn-tok");
+  assert.ok(retried, "auto-pair button should fetch and save a fresh token");
+  assert.equal(window.document.querySelector("#ra-token").value, "btn-tok");
+  assert.match(
+    String(
+      window.document.querySelector("#ra-selftest-result").textContent || "",
+    ),
+    /已自动配对/,
+  );
+});
+
+test("capture: a stale token auto re-pairs and retries once", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "stale-tok",
+    settingsToken: "fresh-tok",
+    captureStatuses: [401, 200],
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  const retried = await waitFor(
+    () =>
+      window.__RA_POSTS.length === 2 &&
+      window.__RA_POSTS[1].token === "fresh-tok",
+  );
+  assert.ok(retried, "capture should retry with the refreshed token");
+  assert.equal(window.__RA_POSTS[0].token, "stale-tok");
+  assert.equal(window.__RA_POSTS[1].token, "fresh-tok");
+  assert.equal(window.__GM.ra_token, "fresh-tok");
+  const settingsGets = window.__RA_REQUESTS.filter(
+    (req) =>
+      req.method === "GET" && /\/api\/settings$/.test(String(req.url || "")),
+  );
+  assert.equal(settingsGets.length, 1);
+  const feedback = await waitForFeedback(window, "去确认页");
+  assert.ok(
+    feedback && feedback.querySelector("a"),
+    "confirmation link should render after retry",
+  );
+});
+
+test("capture: failed automatic re-pair falls back to the manual config modal", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "stale-tok",
+    settingsStatus: 500,
+    captureStatuses: [401],
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  const modalShown = await waitFor(() =>
+    Boolean(window.document.querySelector("#resualign-collector-config")),
+  );
+  assert.ok(modalShown, "config modal should appear when auto re-pair fails");
+  assert.equal(window.__GM.ra_token, "");
+  assert.equal(
+    window.document.querySelector("#ra-token").value,
+    "",
+    "manual fallback starts empty when the old token was invalidated",
   );
 });

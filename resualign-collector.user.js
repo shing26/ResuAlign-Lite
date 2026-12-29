@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ResuAlign Local Collector
 // @namespace    https://127.0.0.1:8000/
-// @version      0.4.0
-// @description  划词 / 实习僧 / 通用岗位页智能提取——暂存 ResuAlign 后回确认页入库
+// @version      0.5.0
+// @description  自动配对 ResuAlign · 通用岗位页 / 划词提取并暂存后回确认页入库
 // @author       ResuAlign
 // @match        http://*/*
 // @match        https://*/*
@@ -19,7 +19,8 @@
  *
  * 主入口：任意招聘/官网岗位页用通用页启发式与 JSON-LD 提取 JD，也支持
  * window.getSelection() 划词浮层；提取结果 POST /api/capture 暂存，再给出
- * 工作台确认页链接，确认后才创建岗位。服务地址与 Token 存于 GM_setValue。
+ * 工作台确认页链接，确认后才创建岗位。服务地址与 Token 存于 GM_setValue；
+ * 首次配置自动从工作台 GET /api/settings 获取本地摄入 Token，无需手动复制。
  * 既有 shixiseng 兼容逻辑保留，不新增站点专用选择器，不读登录态。
  */
 (function () {
@@ -30,6 +31,7 @@
   const TOKEN_KEY = "ra_token";
   const MAX_JD_LENGTH = 100000;
   const CAPTURE_PATH = "/api/capture";
+  const SETTINGS_PATH = "/api/settings";
 
   let configModal = null;
   let floatBox = null;
@@ -70,6 +72,71 @@
   function normalizeServer(value) {
     const server = String(value || "").trim().replace(/\/+$/, "");
     return /^https?:\/\//i.test(server) ? server : "";
+  }
+
+  function currentOrigin() {
+    const origin = window.location && window.location.origin;
+    return /^https?:\/\//i.test(String(origin || ""))
+      ? normalizeServer(origin)
+      : "";
+  }
+
+  function isWorkbenchPage() {
+    return (
+      /resualign/i.test(String(document.title || "")) && Boolean(currentOrigin())
+    );
+  }
+
+  function defaultServerForConfig() {
+    const saved = normalizeServer(loadConfig().server);
+    if (isWorkbenchPage()) return currentOrigin();
+    return saved || DEFAULT_SERVER;
+  }
+
+  function fetchLocalIngestToken(server) {
+    const base = normalizeServer(server);
+    if (!base) {
+      return Promise.resolve({ ok: false, error: "服务地址格式不正确" });
+    }
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: base + SETTINGS_PATH,
+        timeout: 8000,
+        onload: (response) => {
+          let body = {};
+          try {
+            body = JSON.parse(response.responseText || "{}");
+          } catch {
+            /* keep default body */
+          }
+          const token = String(body.local_ingest_token || "").trim();
+          if (response.status >= 200 && response.status < 300 && token) {
+            resolve({ ok: true, token });
+            return;
+          }
+          if (response.status === 401 || response.status === 403) {
+            resolve({
+              ok: false,
+              status: response.status,
+              error: "工作台未允许自动配对，请手动粘贴 Token",
+            });
+            return;
+          }
+          resolve({
+            ok: false,
+            status: response.status,
+            error: "未取到 Token（HTTP " + response.status + "）",
+          });
+        },
+        onerror: () => resolve({ ok: false, error: "请求没能到达本地服务" }),
+        ontimeout: () => resolve({ ok: false, error: "获取 Token 超时" }),
+      });
+    });
+  }
+
+  async function autoPair(server) {
+    return fetchLocalIngestToken(normalizeServer(server));
   }
 
   function capturePayload(payload, fallbackText) {
@@ -1009,6 +1076,7 @@
   function showConfigModal(notice) {
     removeConfigModal();
     const config = loadConfig();
+    const initialServer = defaultServerForConfig();
     configModal = document.createElement("div");
     configModal.id = "resualign-collector-config";
     configModal.style.cssText =
@@ -1026,22 +1094,23 @@
         : "") +
       '<label style="display:block;margin:8px 0 4px">服务地址</label>' +
       '<input id="ra-server" value="' +
-      escapeAttr(config.server || DEFAULT_SERVER) +
+      escapeAttr(initialServer) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
       'placeholder="http://127.0.0.1:8000">' +
-      '<label style="display:block;margin:8px 0 4px">本地摄入 Token</label>' +
+      '<label style="display:block;margin:8px 0 4px">本地摄入 Token（可自动获取，也可手动粘贴兜底）</label>' +
       '<input id="ra-token" type="password" value="' +
       escapeAttr(config.token) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
-      'placeholder="系统设置页 → 本地摄入 Token → 复制">' +
+      'placeholder="点「从工作台自动获取 Token」即可配对">' +
       '<p style="margin:8px 0 0;color:#5f6f7d">默认服务地址 ' +
       escapeHtml(DEFAULT_SERVER) +
-      "；本地端口变更时直接改服务地址，无需改脚本。</p>" +
+      "；从工作台打开会自动用当前地址，端口变更时也可直接改服务地址。</p>" +
       '<p id="ra-selftest-result" style="margin:8px 0 0;color:#5f6f7d">' +
-      "先点「连接自检」确认服务可达，再保存——" +
-      "自检不通时捕获也会失败。</p>" +
-      '<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">' +
-      '<button id="ra-config-selftest" type="button" style="margin-right:auto;padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">连接自检</button>' +
+      "正在尝试从工作台自动获取 Token（无需手动复制）…</p>" +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<button id="ra-config-autopair" type="button" style="padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">从工作台自动获取 Token</button>' +
+      '<button id="ra-config-selftest" type="button" style="padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">连接自检</button>' +
+      '<span style="flex:1"></span>' +
       '<button id="ra-config-cancel" type="button" style="padding:6px 10px;border:1px solid #d5dde7;background:#fff;border-radius:4px;cursor:pointer">关闭</button>' +
       '<button id="ra-config-save" type="button" style="padding:6px 10px;background:#2563eb;color:#fff;border:0;border-radius:4px;cursor:pointer">保存</button>' +
       "</div></div>";
@@ -1049,47 +1118,95 @@
     ignoreSelection = true;
     const serverInput = configModal.querySelector("#ra-server");
     const tokenInput = configModal.querySelector("#ra-token");
-    serverInput.focus();
     const selfTestOut = configModal.querySelector("#ra-selftest-result");
+    const autoPairButton = configModal.querySelector("#ra-config-autopair");
+    serverInput.focus();
+    const setModalStatus = (text, color) => {
+      selfTestOut.style.color = color;
+      selfTestOut.textContent = text;
+    };
+    let autoPairAttempt = 0;
+    const tryAutoPair = async (announce) => {
+      const server = normalizeServer(
+        serverInput.value.trim() || defaultServerForConfig(),
+      );
+      if (!server) {
+        setModalStatus("服务地址需以 http:// 或 https:// 开头。", "#b91c1c");
+        return { ok: false, error: "invalid server" };
+      }
+      const attempt = ++autoPairAttempt;
+      autoPairButton.disabled = true;
+      setModalStatus("正在从工作台自动获取 Token…", "#5f6f7d");
+      const result = await autoPair(server);
+      autoPairButton.disabled = false;
+      if (
+        attempt !== autoPairAttempt ||
+        !configModal ||
+        !configModal.isConnected
+      ) {
+        return result;
+      }
+      if (result.ok) {
+        saveConfig(server, result.token);
+        serverInput.value = server;
+        tokenInput.value = result.token;
+        tokenInput.style.borderColor = "";
+        setModalStatus(
+          "已自动配对 ✓ 无需手动复制 Token；点「保存」即可开始捕获。",
+          "#15803d",
+        );
+      } else {
+        setModalStatus(
+          (announce ? "未能自动获取 Token：" : "未自动取到 Token：") +
+            result.error +
+            "。确认服务已启动/端口正确后可重试，或手动粘贴 Token 兜底。",
+          "#b45309",
+        );
+      }
+      return result;
+    };
+    autoPairButton.addEventListener("click", () => {
+      tryAutoPair(true);
+    });
     configModal
       .querySelector("#ra-config-selftest")
       .addEventListener("click", () => {
         const server = normalizeServer(
-          serverInput.value.trim() || DEFAULT_SERVER,
+          serverInput.value.trim() || defaultServerForConfig(),
         );
         if (!server) {
-          selfTestOut.style.color = "#b91c1c";
-          selfTestOut.textContent =
-            "服务地址需以 http:// 或 https:// 开头。";
+          setModalStatus("服务地址需以 http:// 或 https:// 开头。", "#b91c1c");
           return;
         }
-        selfTestOut.style.color = "#5f6f7d";
-        selfTestOut.textContent = "自检中…";
+        setModalStatus("自检中…", "#5f6f7d");
         GM_xmlhttpRequest({
           method: "GET",
           url: server + "/health",
           timeout: 8000,
           onload: (response) => {
             if (response.status >= 200 && response.status < 300) {
-              selfTestOut.style.color = "#15803d";
-              selfTestOut.textContent = tokenInput.value.trim()
-                ? "服务可达 ✓ 保存后即可捕获。"
-                : "服务可达 ✓ 还差 Token：到系统设置页复制后填入。";
+              setModalStatus(
+                tokenInput.value.trim()
+                  ? "服务可达 ✓ 配置就绪，保存后即可捕获。"
+                  : "服务可达 ✓ 但还没有 Token：点「从工作台自动获取 Token」或手动粘贴。",
+                "#15803d",
+              );
             } else {
-              selfTestOut.style.color = "#b45309";
-              selfTestOut.textContent =
-                "服务返回 HTTP " + response.status + "，请核对服务地址与端口。";
+              setModalStatus(
+                "服务返回 HTTP " + response.status + "，请核对服务地址与端口。",
+                "#b45309",
+              );
             }
           },
           onerror: () => {
-            selfTestOut.style.color = "#b91c1c";
-            selfTestOut.textContent =
+            setModalStatus(
               "连不上服务。两种可能：①ResuAlign 未启动；②被浏览器「本地网络访问」" +
-              "或油猴 127.0.0.1 授权拦截（详见安装文档）。";
+                "或油猴 127.0.0.1 授权拦截（详见安装文档）。",
+              "#b91c1c",
+            );
           },
           ontimeout: () => {
-            selfTestOut.style.color = "#b91c1c";
-            selfTestOut.textContent = "自检超时：本地服务无响应。";
+            setModalStatus("自检超时：本地服务无响应。", "#b91c1c");
           },
         });
       });
@@ -1099,6 +1216,10 @@
       if (!server || !token) {
         serverInput.style.borderColor = !server ? "#dc2626" : "";
         tokenInput.style.borderColor = !token ? "#dc2626" : "";
+        setModalStatus(
+          "请填写有效服务地址与本地摄入 Token（可先点「从工作台自动获取 Token」）。",
+          "#b91c1c",
+        );
         return;
       }
       saveConfig(server, token);
@@ -1114,6 +1235,7 @@
         ignoreSelection = false;
       }, 200);
     });
+    tryAutoPair(false);
   }
 
   function captureErrorText(body, response) {
@@ -1129,37 +1251,18 @@
     return "HTTP " + (response ? response.status : "?");
   }
 
-  async function stageCapture(payload) {
-    const config = loadConfig();
-    const server = normalizeServer(config.server);
-    if (!server || !config.token) {
-      showConfigModal(
-        server
-          ? "请先配置本地摄入 Token"
-          : "请先配置 http(s) 服务地址与本地摄入 Token",
-      );
-      return false;
-    }
-    if (!payload || !payload.text) {
-      setFeedback(
-        "没有可捕获的岗位正文：请先划选 JD，或点「抓取页面区域」",
-        "error",
-      );
-      return false;
-    }
-    setFeedback("正在暂存到确认页…", "info");
+  function postCapture(server, token, payload) {
     /* GM_xmlhttpRequest 而非页面级 fetch：油猴运行在任意外部招聘网站
      * 页面上，fetch 跨源带自定义 token 头会被浏览器 CORS 预检掐死
      * （服务端即便配置了 CORS 也依赖其正确性）；GM_xmlhttpRequest 由
      * 扩展进程发起，天然绕过同源策略。 */
-    const url = server + CAPTURE_PATH;
-    return await new Promise((resolve) => {
+    return new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: "POST",
-        url,
+        url: server + CAPTURE_PATH,
         headers: {
           "Content-Type": "application/json",
-          "X-ResuAlign-Token": config.token,
+          "X-ResuAlign-Token": token,
         },
         data: JSON.stringify(payload),
         timeout: 15000,
@@ -1171,54 +1274,123 @@
             /* keep default body */
           }
           if (response.status < 200 || response.status >= 300) {
-            if (response.status === 401) {
-              GM_setValue(TOKEN_KEY, "");
-              setFeedback(
-                "Token 无效或已重置：" +
-                  captureErrorText(body, response),
-                "error",
-              );
-              showConfigModal("Token 无效或已重置，请粘贴新 Token");
-              resolve(false);
-              return;
-            }
-            setFeedback(
-              "捕获失败：" + captureErrorText(body, response),
-              "error",
-            );
-            resolve(false);
+            resolve({
+              ok: false,
+              status: response.status,
+              body,
+              response,
+              error: captureErrorText(body, response),
+            });
             return;
           }
           const captureId = String(body.capture_id || "").trim();
           if (!captureId) {
-            setFeedback("捕获失败：本地服务未返回捕获编号", "error");
-            resolve(false);
+            resolve({
+              ok: false,
+              status: response.status,
+              body,
+              response,
+              error: "本地服务未返回捕获编号",
+            });
             return;
           }
-          const confirmUrl =
-            server + "/#/capture/" + encodeURIComponent(captureId);
-          const link =
-            '<a href="' +
-            escapeAttr(confirmUrl) +
-            '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px;font-weight:600">去确认页</a>';
-          setFeedback("已暂存；核对字段后确认入库" + link, "ok");
-          resolve(true);
+          resolve({
+            ok: true,
+            status: response.status,
+            body,
+            response,
+            captureId,
+          });
         },
         onerror: () => {
-          setFeedback(
-            "捕获失败：请求没能到达本地服务。请先确认 ResuAlign 已启动、" +
-              "地址端口正确；若仍失败，是浏览器「本地网络访问」或油猴 " +
-              "127.0.0.1 授权把请求拦住了（点「设置 / 连接自检」排查）。",
-            "error",
-          );
-          resolve(false);
+          resolve({
+            ok: false,
+            status: 0,
+            error:
+              "请求没能到达本地服务。请先确认 ResuAlign 已启动、地址端口正确；" +
+              "若仍失败，是浏览器「本地网络访问」或油猴 127.0.0.1 授权把请求拦住了（点「设置 / 连接自检」排查）。",
+          });
         },
         ontimeout: () => {
-          setFeedback("捕获失败：本地服务响应超时", "error");
-          resolve(false);
+          resolve({ ok: false, status: 0, error: "本地服务响应超时" });
         },
       });
     });
+  }
+
+  async function stageCapture(payload) {
+    const config = loadConfig();
+    const server = normalizeServer(config.server);
+    if (!server) {
+      showConfigModal("请先确认服务地址，脚本会自动获取 Token");
+      return false;
+    }
+    if (!payload || !payload.text) {
+      setFeedback(
+        "没有可捕获的岗位正文：请先划选 JD，或点「抓取页面区域」",
+        "error",
+      );
+      return false;
+    }
+    let token = config.token;
+    let autoPaired = false;
+    if (!token) {
+      setFeedback("正在从工作台自动配对…", "info");
+      const pair = await autoPair(server);
+      if (!pair.ok) {
+        setFeedback("自动获取 Token 失败：" + pair.error, "error");
+        showConfigModal(
+          "未能自动获取 Token：" +
+            pair.error +
+            "；可重试或手动粘贴 Token 兜底",
+        );
+        return false;
+      }
+      token = pair.token;
+      saveConfig(server, token);
+      autoPaired = true;
+    }
+    setFeedback("正在暂存到确认页…", "info");
+    let result = await postCapture(server, token, payload);
+    if (!result.ok && result.status === 401 && !autoPaired) {
+      setFeedback("Token 已失效，正在自动重新配对…", "info");
+      const pair = await autoPair(server);
+      if (pair.ok) {
+        token = pair.token;
+        saveConfig(server, token);
+        result = await postCapture(server, token, payload);
+      } else {
+        GM_setValue(TOKEN_KEY, "");
+        setFeedback(
+          "Token 无效或已重置，自动重新配对失败：" + pair.error,
+          "error",
+        );
+        showConfigModal(
+          "Token 无效或已重置；可点「从工作台自动获取 Token」重试或手动粘贴",
+        );
+        return false;
+      }
+    }
+    if (!result.ok) {
+      if (result.status === 401) {
+        GM_setValue(TOKEN_KEY, "");
+        setFeedback("Token 无效或已重置：" + result.error, "error");
+        showConfigModal(
+          "Token 无效或已重置；可点「从工作台自动获取 Token」重试或手动粘贴",
+        );
+        return false;
+      }
+      setFeedback("捕获失败：" + result.error, "error");
+      return false;
+    }
+    const confirmUrl =
+      server + "/#/capture/" + encodeURIComponent(result.captureId);
+    const link =
+      '<a href="' +
+      escapeAttr(confirmUrl) +
+      '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px;font-weight:600">去确认页</a>';
+    setFeedback("已暂存；核对字段后确认入库" + link, "ok");
+    return true;
   }
 
   function start() {

@@ -97,9 +97,15 @@ test("capture guidance leads with userscript capture and keeps bookmarklet fallb
   const main = read("main.js");
   assert.match(main, /油猴捕获岗位/);
   assert.match(main, /主入口/);
+  assert.match(main, /装脚本 → 自动配对（无需复制 Token）→ 捕获/);
+  assert.match(main, /已自动配对就绪/);
+  assert.match(main, /Token 已生成 · 可复制/);
+  assert.match(main, /data-capture-token-status/);
+  assert.match(main, /data-capture-pair-badge/);
   assert.match(main, /<strong>安装 Tampermonkey<\/strong>/);
   assert.match(main, /<strong>粘贴 \/ 导入 resualign-collector\.user\.js<\/strong>/);
-  assert.match(main, /<strong>填服务地址与本地摄入 Token<\/strong>/);
+  assert.match(main, /<strong>自动配对（无需复制 Token）<\/strong>/);
+  assert.match(main, /从工作台自动获取 Token/);
   assert.match(main, /<strong>划词 \/ 一键捕获<\/strong>/);
   assert.match(main, /<strong>回确认页核对入库<\/strong>/);
   assert.match(main, /去确认页/);
@@ -113,6 +119,25 @@ test("capture guidance leads with userscript capture and keeps bookmarklet fallb
   assert.match(main, /新建书签/);
   assert.match(main, /data-capture-walkthrough/);
   assert.match(main, /第一次用会看到什么（岗位页 → 捕获 → 确认页）/);
+});
+
+test("userscript card surfaces token status and auto-pair guidance before the FAQ", () => {
+  const main = read("main.js");
+  const start = main.indexOf("function captureUserscriptCardHtml(");
+  const end = main.indexOf("function captureBookmarkletCardHtml(", start);
+  assert.ok(start > 0 && end > start, "userscript card renderer should exist");
+  const card = main.slice(start, end);
+  const faqAt = card.indexOf('<details class="capture-bookmarklet__faq">');
+  assert.ok(faqAt > 0, "userscript folded FAQ must exist");
+  const firstScreen = card.slice(0, faqAt);
+  assert.match(firstScreen, /data-capture-token-status/);
+  assert.match(firstScreen, /data-capture-pair-badge/);
+  assert.match(firstScreen, /已自动配对就绪/);
+  assert.match(firstScreen, /可复制/);
+  assert.match(firstScreen, /自动配对（无需复制 Token）/);
+  assert.match(firstScreen, /data-action="copy-local-ingest-token"/);
+  assert.match(card.slice(faqAt), /\/api\/settings/);
+  assert.match(card.slice(faqAt), /GM_setValue/);
 });
 
 test("capture guidance keeps deep details inside the folded FAQ", () => {
@@ -174,7 +199,9 @@ test("user guide mirrors the revised capture guidance", () => {
   assert.match(guide, /书签备选/);
   assert.match(guide, /Tampermonkey/);
   assert.match(guide, /resualign-collector\.user\.js/);
-  assert.match(guide, /填服务地址与本地摄入 Token/);
+  assert.match(guide, /自动配对（无需复制 Token）/);
+  assert.match(guide, /从工作台自动获取 Token/);
+  assert.match(guide, /已自动配对/);
   assert.match(guide, /去确认页/);
   assert.match(guide, /岗位页 → 捕获 → 确认页/);
   assert.match(guide, /书签管理器/);

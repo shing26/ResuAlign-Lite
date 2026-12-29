@@ -118,14 +118,27 @@ def test_userscript_is_capture_first_and_local_ingest_endpoint_remains():
 
 def test_userscript_stages_capture_and_links_to_confirmation_page():
     source = _read(COLLECTOR)
+    assert "// @version      0.5.0" in source
     assert 'CAPTURE_PATH = "/api/capture"' in source
+    assert 'SETTINGS_PATH = "/api/settings"' in source
+    assert "local_ingest_token" in source
     assert "/#/capture/" in source
     assert "去确认页" in source
     assert "GM_getValue" in source
     assert "GM_setValue" in source
     assert "GM_xmlhttpRequest" in source
+    assert "// @grant        GM_xmlhttpRequest" in source
+    assert "// @connect      127.0.0.1" in source
+    assert "// @connect      localhost" in source
+    assert "@connect      *" not in source
     assert "window.getSelection" in source
     assert "application/ld+json" in source
+    assert "function fetchLocalIngestToken(" in source
+    assert "function autoPair(" in source
+    assert "function postCapture(" in source
+    assert "从工作台自动获取 Token" in source
+    assert "已自动配对" in source
+    assert "连接自检" in source
 
 
 def test_userscript_has_no_login_state_reads_or_new_site_selectors():
@@ -139,6 +152,7 @@ def test_userscript_has_no_login_state_reads_or_new_site_selectors():
         "indexeddb",
         "authorization",
         "bearer ",
+        "console.log",
     ):
         assert token not in lowered, f"userscript must not use {token}"
 

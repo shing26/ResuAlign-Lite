@@ -9,6 +9,16 @@
 - **文档同步**：`docs/user-guide.md`、`docs/resualign-collector-install.md`、`docs/adr/0072-generic-capture-and-confirm.md` 与本计划同步。
 - **其余交付、边界、安全与签收门不变**：仍由独立验证（绑定 PR 精确 HEAD）→ 证据包 → owner 签收；不合并、不打 tag、不发布、不部署。
 
+## v1.2 修订记录（2026-12-29，owner 反馈 e5014/e5016）
+
+- **背景**：owner 反馈「没有本地 token」（e5014）与「把这个步骤优化掉可以吗，还是做一些便捷的操作设置」（e5016）；v1.1 设置页 Token 值藏在折叠的维护者工具区，油猴卡片仅有「复制本地摄入 Token」按钮，首次配置需手动复制/粘贴。
+- **油猴自动配对（0.5.0）**：`resualign-collector.user.js` 通过 `GM_xmlhttpRequest GET {base}/api/settings` 读取 `local_ingest_token` 并自动保存到 `GM_setValue`（`ra_token`）；首次配置只需确认服务地址（从工作台打开自动用 `location.origin`，否则默认/上次保存值）；配置框自动尝试获取 Token 并提供「从工作台自动获取 Token」按钮；手动填写 + 连接自检保留为兜底；服务端重置 Token 后，下次捕获遇到 401 自动重新拉取并重试一次。
+- **设置页显眼化**：首屏油猴卡片直接展示本地摄入 Token 状态与复制入口（不再只藏在专家模式折叠区），状态文案明确「已自动配对就绪 · 可复制」；引导改为「装脚本 → 自动配对（无需复制 Token）→ 捕获」；书签备选卡片与功能保留。
+- **安全边界不变**：不硬编码 Token、不读 Cookie / localStorage / sessionStorage、Token 不进日志、不新增站点专用 DOM 选择器、不绕登录墙或验证码。
+- **语义与旧接口不变**：不改 `/api/capture` 的确认/取消/去重/跨租户/LLM 降级语义；旧 `/api/jobs/local-ingest` 与 `capture-bookmarklet.js` 保留不删。
+- **文档与测试同步**：更新 `docs/user-guide.md`、`docs/resualign-collector-install.md`、`docs/adr/0072-generic-capture-and-confirm.md`、本计划与油猴静态/扩展/前端断言；全量 pytest、前端 node --test、ruff、modgraph、css_budget、imports-check、OpenAPI 快照全绿后 push 同一 PR #248，等 CI 全绿并回报新 HEAD，随后由协调方派独立验证 r4。
+- **签收门不变**：不合并、不打 tag、不发布、不部署；不碰真实 `.env`/数据，不改无关文件。
+
 【批准 · Shing 2026-12-28 22:27】契约批准，三项全取推荐：①v1 书签小工具；②原文快照随岗位保留；③去重认 URL 或公司+岗位名。批准须先落 item 286 再开工——item 聊天创建即关闭，请以属主身份把批准落 item 286 comment 后开工，回执时告知事件号。
 
 【批准原文落账内容】Shing 2026-12-28 22:27 批准 RA-INTAKE-1 契约派工，三项全取推荐：①v1 书签小工具；②原文快照随岗位保留；③去重认 URL 或公司+岗位名。
