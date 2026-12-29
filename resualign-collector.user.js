@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ResuAlign Local Collector
 // @namespace    https://127.0.0.1:8000/
-// @version      0.3.1
-// @description  划词 / 实习僧 / 通用岗位页智能提取——一键摄入 ResuAlign（本地工作台）
+// @version      0.4.0
+// @description  划词 / 实习僧 / 通用岗位页智能提取——暂存 ResuAlign 后回确认页入库
 // @author       ResuAlign
 // @match        http://*/*
 // @match        https://*/*
@@ -15,11 +15,12 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-/* ResuAlign V4 客户端摄入器（ADR-0028）。
+/* ResuAlign V4 客户端捕获器（ADR-0028 / ADR-0072）。
  *
- * Specific 模式先适配实习僧（shixiseng.com）岗位详情页；Universal 模式
- * 监听 window.getSelection()，划词后通过右下角浮层把选区 JD 发给
- * POST /api/jobs/local-ingest。服务地址与 Token 存于 GM_setValue。
+ * 主入口：任意招聘/官网岗位页用通用页启发式与 JSON-LD 提取 JD，也支持
+ * window.getSelection() 划词浮层；提取结果 POST /api/capture 暂存，再给出
+ * 工作台确认页链接，确认后才创建岗位。服务地址与 Token 存于 GM_setValue。
+ * 既有 shixiseng 兼容逻辑保留，不新增站点专用选择器，不读登录态。
  */
 (function () {
   "use strict";
@@ -28,6 +29,7 @@
   const SERVER_KEY = "ra_server";
   const TOKEN_KEY = "ra_token";
   const MAX_JD_LENGTH = 100000;
+  const CAPTURE_PATH = "/api/capture";
 
   let configModal = null;
   let floatBox = null;
@@ -63,6 +65,31 @@
 
   function escapeAttr(value) {
     return escapeHtml(value).replace(/`/g, "&#96;");
+  }
+
+  function normalizeServer(value) {
+    const server = String(value || "").trim().replace(/\/+$/, "");
+    return /^https?:\/\//i.test(server) ? server : "";
+  }
+
+  function capturePayload(payload, fallbackText) {
+    const source = payload || {};
+    const text =
+      fallbackText !== undefined
+        ? fallbackText
+        : source.jd_text || source._ld_description || "";
+    return {
+      title: String(source.title || document.title || "")
+        .trim()
+        .slice(0, 200),
+      url: String(
+        source.job_page_url || source.url || window.location.href || "",
+      ).trim(),
+      text: String(text || "")
+        .replace(/\u00a0/g, " ")
+        .trim()
+        .slice(0, MAX_JD_LENGTH),
+    };
   }
 
   function isShixiseng() {
@@ -317,7 +344,7 @@
   /* ---------------------------------------------------------------- */
   /* 通用岗位页 Agent（0.2.0）：纯 DOM 启发式 + JSON-LD，零 LLM 调用。  */
   /* 目标：把「用户划词」升级为「页面加载即识别，一键提取」。JD 的      */
-  /* LLM 结构化分类仍由后端 local-ingest 负责，浏览器端不重复智能。      */
+  /* LLM 结构化解析仍由后端捕获确认链路负责，浏览器端不重复智能。      */
   /* ---------------------------------------------------------------- */
 
   const JD_ANCHOR_RE =
@@ -647,12 +674,7 @@
         setFeedback("这块区域没抓到正文，换一个更大的区域再试", "error");
         return;
       }
-      const payload = { ...agentPayload() };
-      delete payload._ld_description;
-      delete payload._container_kind;
-      payload.site = "agent";
-      payload.jd_text = text.slice(0, MAX_JD_LENGTH);
-      ingest(payload);
+      stageCapture(capturePayload(agentPayload(), text));
     };
     document.addEventListener("mousemove", onMove, true);
     document.addEventListener("click", onClick, true);
@@ -781,7 +803,7 @@
     if (specific) {
       specific.addEventListener("click", () => {
         specific.disabled = true;
-        ingest(shixisengPayload()).finally(() => {
+        stageCapture(capturePayload(shixisengPayload())).finally(() => {
           specific.disabled = false;
         });
       });
@@ -790,7 +812,7 @@
     if (agent) {
       agent.addEventListener("click", async () => {
         agent.disabled = true;
-        agent.textContent = "提取中…";
+        agent.textContent = "捕获中…";
         try {
           let payload = agentPayloadCached;
           if (!payload) payload = detectAgentPage();
@@ -799,13 +821,11 @@
               findJdContainer() || document.body,
             );
             payload = agentPayload();
-            const clean = { ...payload };
-            delete clean._ld_description;
-            await ingest(clean);
+            await stageCapture(capturePayload(payload));
           }
         } finally {
           agent.disabled = false;
-          agent.textContent = "一键提取岗位";
+          agent.textContent = "一键捕获岗位";
         }
       });
     }
@@ -813,15 +833,12 @@
     if (universal) {
       universal.addEventListener("click", () => {
         universal.disabled = true;
-        ingest({
-          title: document.title,
-          company: "",
-          location: "",
-          salary_text: "",
-          job_page_url: location.href,
-          jd_text: selectedText.slice(0, MAX_JD_LENGTH),
-          site: "universal",
-        }).finally(() => {
+        stageCapture(
+          capturePayload(
+            { title: document.title, job_page_url: location.href },
+            selectedText,
+          ),
+        ).finally(() => {
           universal.disabled = false;
         });
       });
@@ -842,20 +859,17 @@
     if (page) {
       page.addEventListener("click", async () => {
         page.disabled = true;
-        page.textContent = "提取中…";
+        page.textContent = "捕获中…";
         try {
-          const payload = { ...agentPayload() };
-          delete payload._ld_description;
-          delete payload._container_kind;
-          payload.site = "agent";
-          payload.jd_text = containerText(document.body).slice(
-            0,
-            MAX_JD_LENGTH,
+          await stageCapture(
+            capturePayload(
+              agentPayload(),
+              containerText(document.body),
+            ),
           );
-          await ingest(payload);
         } finally {
           page.disabled = false;
-          page.textContent = "抓取整页正文";
+          page.textContent = "捕获整页正文";
         }
       });
     }
@@ -909,19 +923,19 @@
       ? '<button id="ra-ingest-specific" type="button" style="' +
         "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "摄入岗位</button>"
+        "捕获岗位</button>"
       : "";
     const agent = agentPayloadCached
       ? '<button id="ra-ingest-agent" type="button" style="' +
         "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "一键提取岗位</button>"
+        "一键捕获岗位</button>"
       : "";
     const universal = selectedText
       ? '<button id="ra-ingest-selection" type="button" style="' +
         "background:#0f766e;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "摄入选区 JD</button>"
+        "捕获选区 JD</button>"
       : "";
     const settings =
       '<button id="ra-open-config" type="button" style="' +
@@ -937,11 +951,11 @@
       '<button id="ra-ingest-page" type="button" style="' +
       "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
       'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-      "抓取整页正文</button>";
+      "捕获整页正文</button>";
     const notice =
       '<div style="background:#111827;color:#fff;font-size:12px;' +
       'padding:6px 10px;border-radius:6px;text-align:center">' +
-      "检测到招聘信息 · 可抓取</div>";
+      "检测到招聘信息 · 可捕获</div>";
     const dismiss =
       '<button id="ra-dismiss-float" type="button" title="本页不再提示" ' +
       'style="background:transparent;color:#64748b;border:0;cursor:pointer;' +
@@ -1004,7 +1018,7 @@
     configModal.innerHTML =
       '<div style="background:#fff;color:#111;width:min(420px,92vw);' +
       'border-radius:8px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.25);box-sizing:border-box">' +
-      '<h2 style="margin:0 0 10px;font-size:16px">ResuAlign 摄入配置</h2>' +
+      '<h2 style="margin:0 0 10px;font-size:16px">ResuAlign 捕获配置</h2>' +
       (notice
         ? '<p style="color:#c0392b;margin:0 0 10px">' +
           escapeHtml(notice) +
@@ -1015,7 +1029,7 @@
       escapeAttr(config.server || DEFAULT_SERVER) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
       'placeholder="http://127.0.0.1:8000">' +
-      '<label style="display:block;margin:8px 0 4px">Local Ingest Token</label>' +
+      '<label style="display:block;margin:8px 0 4px">本地摄入 Token</label>' +
       '<input id="ra-token" type="password" value="' +
       escapeAttr(config.token) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
@@ -1025,7 +1039,7 @@
       "；本地端口变更时直接改服务地址，无需改脚本。</p>" +
       '<p id="ra-selftest-result" style="margin:8px 0 0;color:#5f6f7d">' +
       "先点「连接自检」确认服务可达，再保存——" +
-      "自检不通时摄入也会静默失败。</p>" +
+      "自检不通时捕获也会失败。</p>" +
       '<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">' +
       '<button id="ra-config-selftest" type="button" style="margin-right:auto;padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">连接自检</button>' +
       '<button id="ra-config-cancel" type="button" style="padding:6px 10px;border:1px solid #d5dde7;background:#fff;border-radius:4px;cursor:pointer">关闭</button>' +
@@ -1040,9 +1054,15 @@
     configModal
       .querySelector("#ra-config-selftest")
       .addEventListener("click", () => {
-        const server = (
-          serverInput.value.trim() || DEFAULT_SERVER
-        ).replace(/\/+$/, "");
+        const server = normalizeServer(
+          serverInput.value.trim() || DEFAULT_SERVER,
+        );
+        if (!server) {
+          selfTestOut.style.color = "#b91c1c";
+          selfTestOut.textContent =
+            "服务地址需以 http:// 或 https:// 开头。";
+          return;
+        }
         selfTestOut.style.color = "#5f6f7d";
         selfTestOut.textContent = "自检中…";
         GM_xmlhttpRequest({
@@ -1053,7 +1073,7 @@
             if (response.status >= 200 && response.status < 300) {
               selfTestOut.style.color = "#15803d";
               selfTestOut.textContent = tokenInput.value.trim()
-                ? "服务可达 ✓ 保存后即可摄入。"
+                ? "服务可达 ✓ 保存后即可捕获。"
                 : "服务可达 ✓ 还差 Token：到系统设置页复制后填入。";
             } else {
               selfTestOut.style.color = "#b45309";
@@ -1074,7 +1094,7 @@
         });
       });
     configModal.querySelector("#ra-config-save").addEventListener("click", () => {
-      const server = serverInput.value.trim();
+      const server = normalizeServer(serverInput.value);
       const token = tokenInput.value.trim();
       if (!server || !token) {
         serverInput.style.borderColor = !server ? "#dc2626" : "";
@@ -1086,7 +1106,7 @@
       setTimeout(() => {
         ignoreSelection = false;
       }, 200);
-      setFeedback("配置已保存，可以开始摄入", "ok");
+      setFeedback("配置已保存，可以开始捕获", "ok");
     });
     configModal.querySelector("#ra-config-cancel").addEventListener("click", () => {
       removeConfigModal();
@@ -1096,18 +1116,43 @@
     });
   }
 
-  async function ingest(payload) {
-    const config = loadConfig();
-    if (!config.server || !config.token) {
-      showConfigModal("请先配置服务地址与 Token");
-      return;
+  function captureErrorText(body, response) {
+    const detail = body && body.detail ? body.detail : null;
+    if (typeof detail === "string") return detail;
+    if (detail && typeof detail === "object") {
+      const reason = detail.reason || detail.message;
+      if (reason) {
+        return reason + (detail.action ? "（" + detail.action + "）" : "");
+      }
     }
-    setFeedback("摄入中…", "info");
+    if (response && response.statusText) return response.statusText;
+    return "HTTP " + (response ? response.status : "?");
+  }
+
+  async function stageCapture(payload) {
+    const config = loadConfig();
+    const server = normalizeServer(config.server);
+    if (!server || !config.token) {
+      showConfigModal(
+        server
+          ? "请先配置本地摄入 Token"
+          : "请先配置 http(s) 服务地址与本地摄入 Token",
+      );
+      return false;
+    }
+    if (!payload || !payload.text) {
+      setFeedback(
+        "没有可捕获的岗位正文：请先划选 JD，或点「抓取页面区域」",
+        "error",
+      );
+      return false;
+    }
+    setFeedback("正在暂存到确认页…", "info");
     /* GM_xmlhttpRequest 而非页面级 fetch：油猴运行在任意外部招聘网站
      * 页面上，fetch 跨源带自定义 token 头会被浏览器 CORS 预检掐死
      * （服务端即便配置了 CORS 也依赖其正确性）；GM_xmlhttpRequest 由
      * 扩展进程发起，天然绕过同源策略。 */
-    const url = config.server.replace(/\/+$/, "") + "/api/jobs/local-ingest";
+    const url = server + CAPTURE_PATH;
     return await new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: "POST",
@@ -1129,42 +1174,39 @@
             if (response.status === 401) {
               GM_setValue(TOKEN_KEY, "");
               setFeedback(
-                "Token 无效或已重置：请在系统设置页重新复制",
+                "Token 无效或已重置：" +
+                  captureErrorText(body, response),
                 "error",
               );
               showConfigModal("Token 无效或已重置，请粘贴新 Token");
               resolve(false);
               return;
             }
-            const detail = body.detail || {};
-            const reason =
-              typeof detail === "string"
-                ? detail
-                : detail.reason ||
-                  detail.action ||
-                  response.statusText ||
-                  "HTTP " + response.status;
-            setFeedback("摄入失败：" + reason, "error");
+            setFeedback(
+              "捕获失败：" + captureErrorText(body, response),
+              "error",
+            );
             resolve(false);
             return;
           }
-          const created = body.status === "created";
-          const link = body.job_id
-            ? '<a href="' +
-              escapeAttr(config.server) +
-              "/#/workspace/" +
-              encodeURIComponent(body.job_id) +
-              '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px">去工作台</a>'
-            : "";
-          setFeedback(
-            (created ? "已入库" : "已在岗位库") + link,
-            created ? "ok" : "info",
-          );
+          const captureId = String(body.capture_id || "").trim();
+          if (!captureId) {
+            setFeedback("捕获失败：本地服务未返回捕获编号", "error");
+            resolve(false);
+            return;
+          }
+          const confirmUrl =
+            server + "/#/capture/" + encodeURIComponent(captureId);
+          const link =
+            '<a href="' +
+            escapeAttr(confirmUrl) +
+            '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px;font-weight:600">去确认页</a>';
+          setFeedback("已暂存；核对字段后确认入库" + link, "ok");
           resolve(true);
         },
         onerror: () => {
           setFeedback(
-            "摄入失败：请求没能到达本地服务。请先确认 ResuAlign 已启动、" +
+            "捕获失败：请求没能到达本地服务。请先确认 ResuAlign 已启动、" +
               "地址端口正确；若仍失败，是浏览器「本地网络访问」或油猴 " +
               "127.0.0.1 授权把请求拦住了（点「设置 / 连接自检」排查）。",
             "error",
@@ -1172,7 +1214,7 @@
           resolve(false);
         },
         ontimeout: () => {
-          setFeedback("摄入失败：本地服务响应超时", "error");
+          setFeedback("捕获失败：本地服务响应超时", "error");
           resolve(false);
         },
       });

@@ -1135,7 +1135,7 @@ function captureSnapshotHtml(job) {
           .join("")}</ul></div>`
       : "";
   return `<section class="jh-detail__section capture-snapshot" data-capture-snapshot>
-    <h4>书签捕获快照</h4>
+    <h4>页面捕获快照</h4>
     <p class="small muted">来源页面：${
       url
         ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(

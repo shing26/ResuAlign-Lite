@@ -1,6 +1,6 @@
-/* RA-INTAKE-1 · 书签捕获确认页。
+/* RA-INTAKE-1 · 页面捕获确认页。
  *
- * 书签只负责把「标题 + URL + 可见正文」POST 到 /api/capture；本页读取暂存
+ * 油猴脚本 / 书签只负责把「标题 + URL + 可见正文」POST 到 /api/capture；本页读取暂存
  * 快照，让用户核对/修改/删除解析字段，确认后才创建岗位（source=capture）。
  * 低置信字段以琥珀色高亮；重复岗位只提示「打开已有 / 仍新建」，不自动合并。
  * 取消不会产生任何岗位。
@@ -187,7 +187,7 @@ function captureFormHtml() {
   )}">
     <header class="capture-head">
       <div>
-        <p class="capture-kicker">${icon("briefcase", 16)} 书签捕获 · 确认后才会入库</p>
+        <p class="capture-kicker">${icon("briefcase", 16)} 页面捕获 · 确认后才会入库</p>
         <h2>确认捕获的岗位</h2>
         <p class="capture-meta small muted">
           ${
@@ -273,7 +273,7 @@ function captureFormHtml() {
           view.force ? "仍新建并入库" : "确认入库"
         }</button>
         <button class="btn btn-ghost" type="button" data-capture-cancel>取消（不创建岗位）</button>
-        <span class="small muted">取消不会产生半成品；确认后才建立岗位（来源：书签捕获）。</span>
+        <span class="small muted">取消不会产生半成品；确认后才建立岗位（来源：页面捕获）。</span>
       </div>
     </form>
   </div>`;
@@ -287,7 +287,7 @@ function successHtml(result) {
     <section class="panel capture-done">
       <span class="capture-done__icon">${icon("check", 24)}</span>
       <h2>已入库</h2>
-      <p>岗位「${esc(title)}」已加入职位库，来源标记为「书签捕获」，原文快照已随岗位保留。</p>
+      <p>岗位「${esc(title)}」已加入职位库，来源标记为「页面捕获」，原文快照已随岗位保留。</p>
       <div class="capture-actions">
         <a class="btn btn-primary" href="#/jobs?job=${encodeURIComponent(
           result.job_id || "",
@@ -303,7 +303,7 @@ function canceledHtml() {
     <section class="panel capture-done">
       <span class="capture-done__icon">${icon("x", 24)}</span>
       <h2>已取消捕获</h2>
-      <p>没有创建任何岗位，也没有留下半成品。需要时可在原页面重新点击捕获书签。</p>
+      <p>没有创建任何岗位，也没有留下半成品。需要时可在原页面重新用油猴脚本或书签捕获。</p>
       <div class="capture-actions">
         <a class="btn btn-primary" href="#/jobs">返回职位库</a>
       </div>
@@ -509,7 +509,7 @@ async function submitConfirm(app, form) {
       { method: "POST", body: JSON.stringify(payload) },
     );
     app.innerHTML = successHtml(result);
-    toast("已创建岗位（来源：书签捕获）", "success");
+    toast("已创建岗位（来源：页面捕获）", "success");
   } catch (error) {
     if (button) {
       button.disabled = false;

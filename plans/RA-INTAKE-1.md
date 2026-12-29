@@ -1,5 +1,14 @@
 # RA-INTAKE-1 · item 286 · run_7a6a323327e8
 
+## v1.1 修订记录（2026-12-29，owner 裁决 e4997）
+
+- **入口形态替换**：捕获主入口由 v1 书签小工具改为升级现有油猴脚本 `resualign-collector.user.js`：任意招聘/官网岗位页用通用页启发式与 JSON-LD 提取，配合划词浮层抓取标题、URL、JD 正文，`POST /api/capture` 暂存后给出工作台确认页「去确认页」链接（字段、置信度、低置信高亮、去重提示、原文快照），确认后才入库；服务地址与 Token 继续使用 `GM_setValue`，设置页提供安装与配对引导。
+- **书签降级备选**：保留 `src/resualign/static/capture-bookmarklet.js` 与既有 `/api/capture` 链路不删；原书签捕获卡片保留全部功能，降级为「备选」。
+- **旧接口保留**：旧 `/api/jobs/local-ingest` 接口保留不删，既有测试与语义不变；油猴脚本不再默认走它。
+- **安全与边界不变**：不新增站点专用 DOM 选择器（既有实习僧兼容逻辑不扩大），不读 Cookie / localStorage / sessionStorage 登录态，不绕过登录墙或验证码，不把真实 JD / 简历 / 令牌 / 个人项目名写入仓库。
+- **文档同步**：`docs/user-guide.md`、`docs/resualign-collector-install.md`、`docs/adr/0072-generic-capture-and-confirm.md` 与本计划同步。
+- **其余交付、边界、安全与签收门不变**：仍由独立验证（绑定 PR 精确 HEAD）→ 证据包 → owner 签收；不合并、不打 tag、不发布、不部署。
+
 【批准 · Shing 2026-12-28 22:27】契约批准，三项全取推荐：①v1 书签小工具；②原文快照随岗位保留；③去重认 URL 或公司+岗位名。批准须先落 item 286 再开工——item 聊天创建即关闭，请以属主身份把批准落 item 286 comment 后开工，回执时告知事件号。
 
 【批准原文落账内容】Shing 2026-12-28 22:27 批准 RA-INTAKE-1 契约派工，三项全取推荐：①v1 书签小工具；②原文快照随岗位保留；③去重认 URL 或公司+岗位名。

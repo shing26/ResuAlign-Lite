@@ -537,7 +537,7 @@ export function parseHashValue(hash) {
     }
     return { name: "jobs", jobId, resumeId: resumeFromQuery };
   }
-  /* #/capture/<captureId>：书签捕获的确认页；确认前不创建岗位。 */
+  /* #/capture/<captureId>：页面捕获的确认页；确认前不创建岗位。 */
   if (parts[0] === "capture" && parts[1]) {
     let jobId = parts[1];
     try {
@@ -2844,7 +2844,7 @@ export function jobSourceUrl(job) {
 
 export function jobSourceBadge(job) {
   if (!job || job.source_type !== "capture") return "";
-  return '<span class="badge badge-teal" data-source-badge="capture" title="通过书签捕获入库">书签捕获</span>';
+  return '<span class="badge badge-teal" data-source-badge="capture" title="通过页面捕获入库">页面捕获</span>';
 }
 
 export function jobApplyLinkHtml(job) {

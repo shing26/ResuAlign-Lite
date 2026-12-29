@@ -102,10 +102,11 @@ def test_workbench_generates_bookmarklet_at_runtime_from_current_origin():
     assert "javascript:" in main_js
 
 
-def test_legacy_userscript_and_local_ingest_path_remain():
-    assert COLLECTOR.exists(), "legacy collector userscript must not be deleted"
+def test_userscript_is_capture_first_and_local_ingest_endpoint_remains():
+    assert COLLECTOR.exists(), "collector userscript must not be deleted"
     collector_source = _read(COLLECTOR)
-    assert "/api/jobs/local-ingest" in collector_source
+    assert "/api/capture" in collector_source
+    assert "/api/jobs/local-ingest" not in collector_source
     assert "X-ResuAlign-Token" in collector_source
 
     jobs_router = _read(
@@ -113,6 +114,65 @@ def test_legacy_userscript_and_local_ingest_path_remain():
     )
     assert "/api/jobs/local-ingest" in jobs_router
     assert "def local_ingest(" in jobs_router
+
+
+def test_userscript_stages_capture_and_links_to_confirmation_page():
+    source = _read(COLLECTOR)
+    assert 'CAPTURE_PATH = "/api/capture"' in source
+    assert "/#/capture/" in source
+    assert "去确认页" in source
+    assert "GM_getValue" in source
+    assert "GM_setValue" in source
+    assert "GM_xmlhttpRequest" in source
+    assert "window.getSelection" in source
+    assert "application/ld+json" in source
+
+
+def test_userscript_has_no_login_state_reads_or_new_site_selectors():
+    source = _read(COLLECTOR)
+    lowered = source.lower()
+
+    for token in (
+        "document.cookie",
+        "localstorage",
+        "sessionstorage",
+        "indexeddb",
+        "authorization",
+        "bearer ",
+    ):
+        assert token not in lowered, f"userscript must not use {token}"
+
+    banned_sites = (
+        "zhipin.com",
+        "lagou.com",
+        "liepin.com",
+        "51job.com",
+        "linkedin.com",
+        "indeed.com",
+        "kanzhun.com",
+        "maimai.cn",
+        "nowcoder.com",
+        "boss直聘",
+        "智联招聘",
+        "拉勾",
+        "猎聘",
+        "前程无忧",
+    )
+    for site in banned_sites:
+        assert site not in lowered, f"userscript hardcodes recruitment site {site}"
+
+    # Only the pre-existing shixiseng compatibility branch is allowed.
+    assert "shixiseng" in lowered
+    assert "function isshixiseng()" in lowered
+    for selector in (".zhipin", ".boss-", ".lagou", ".liepin", ".51job", ".linkedin", ".indeed"):
+        assert selector not in lowered
+
+
+def test_userscript_source_carries_no_real_token_literal():
+    source = _read(COLLECTOR)
+    assert not re.search(r"""["'][A-Za-z0-9_-]{40,}["']""", source), (
+        "userscript must not contain a hardcoded token-shaped literal"
+    )
 
 
 def test_capture_route_is_loopback_and_pairing_token_gated():

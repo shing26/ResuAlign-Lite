@@ -15,14 +15,15 @@ const USERSCRIPT = readFileSync(
 );
 
 /** 构造一个带 GM 桩的 happy-dom 页面并加载 userscript。
- *  GM_xmlhttpRequest 桩把每次摄入 payload 记进 window.__RA_POSTS，
- *  并回 200 created（不发起真实网络）。 */
+ *  GM_xmlhttpRequest 桩把每次捕获 payload 记进 window.__RA_POSTS，
+ *  并回 200 pending capture（不发起真实网络）。 */
 function loadCollector(
   html,
   {
     server = "http://127.0.0.1:8000",
     token = "tok",
     url = "http://example.com/job/1",
+    captureId = "cap-test",
   } = {},
 ) {
   const window = new Window({ url });
@@ -42,7 +43,12 @@ function loadCollector(
       if (opts.onload) {
         opts.onload({
           status: 200,
-          responseText: JSON.stringify({ status: "created", job_id: "j-test" }),
+          responseText: JSON.stringify({
+            capture_id: captureId,
+            status: "pending",
+            source: "capture",
+            fields: {},
+          }),
         });
       }
     }, 0);
@@ -60,6 +66,16 @@ async function waitForPost(window) {
   while (Date.now() < deadline && window.__RA_POSTS.length === 0) {
     await new Promise((r) => setTimeout(r, 100));
   }
+}
+
+async function waitForFeedback(window, text) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const node = window.document.querySelector("[data-ra-feedback]");
+    if (node && String(node.textContent || "").includes(text)) return node;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return window.document.querySelector("[data-ra-feedback]");
 }
 
 
@@ -200,30 +216,27 @@ const ARTICLE_PAGE = `<!doctype html><html><head>
 /* JSON-LD 岗位页：加载即出「一键提取岗位」，payload 字段正确             */
 /* ------------------------------------------------------------------ */
 
-test("agent: JSON-LD job page surfaces the one-click button and posts a clean payload", () => {
+test("agent: JSON-LD job page surfaces the one-click button and stages a clean capture payload", () => {
   const window = loadCollector(JSONLD_PAGE);
   const buttons = window.document.querySelectorAll("#ra-ingest-agent");
   assert.equal(buttons.length, 1, "agent button appears on job pages");
 
   buttons[0].click();
   return waitForPost(window).then(() => {
-    assert.equal(window.__RA_POSTS.length, 1, "one ingest POST");
+    assert.equal(window.__RA_POSTS.length, 1, "one capture POST");
     const post = window.__RA_POSTS[0];
-    assert.equal(post.url, "http://127.0.0.1:8000/api/jobs/local-ingest");
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
     assert.equal(post.token, "tok");
     const payload = post.payload;
-    assert.equal(payload.site, "agent");
+    assert.deepEqual(Object.keys(payload).sort(), ["text", "title", "url"]);
     assert.equal(payload.title, "Python 后端开发工程师");
-    assert.equal(payload.company, "示例科技");
     assert.equal(
-      payload.job_page_url,
+      payload.url,
       "http://example.com/job/1",
-      "job_page_url must survive the local `location` binding (regression)",
+      "captured URL must survive the local `location` binding (regression)",
     );
-    assert.match(payload.jd_text, /岗位职责/);
-    assert.doesNotMatch(payload.jd_text, /_ld_description/);
-    assert.ok(!("_ld_description" in payload), "internal field is stripped");
-    assert.ok(payload.jd_text.length >= 20, "JD text captured");
+    assert.match(payload.text, /岗位职责/);
+    assert.ok(payload.text.length >= 20, "JD text captured");
   });
 });
 
@@ -251,18 +264,19 @@ test("shixiseng: specific payload extracts real site fields and page URL", () =>
   assert.ok(payload.jd_text.length >= 200, "full JD body captured");
 });
 
-test("shixiseng: specific button posts the corrected payload", () => {
+test("shixiseng: specific button stages the corrected payload", () => {
   const window = loadCollector(SHIXISENG_PAGE, { url: SHIXISENG_URL });
   const buttons = window.document.querySelectorAll("#ra-ingest-specific");
   assert.equal(buttons.length, 1, "specific button appears on detail pages");
 
   buttons[0].click();
   return waitForPost(window).then(() => {
-    const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "shixiseng");
+    const post = window.__RA_POSTS[0];
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    const payload = post.payload;
     assert.equal(payload.title, "java开发实习生");
-    assert.equal(payload.company, "华晟讯科技");
-    assert.equal(payload.job_page_url, SHIXISENG_URL);
+    assert.equal(payload.url, SHIXISENG_URL);
+    assert.match(payload.text, /任职资格/);
   });
 });
 
@@ -270,7 +284,7 @@ test("shixiseng: specific button posts the corrected payload", () => {
 /* 实习僧详情页：通用 Agent 也能识别（修复前 agent 按钮为 0）            */
 /* ------------------------------------------------------------------ */
 
-test("shixiseng: generic agent detects the page and posts the JD body", () => {
+test("shixiseng: generic agent detects the page and stages the JD body", () => {
   const window = loadCollector(SHIXISENG_PAGE, { url: SHIXISENG_URL });
   const buttons = window.document.querySelectorAll("#ra-ingest-agent");
   assert.equal(buttons.length, 1, "agent button now appears on shixiseng");
@@ -284,10 +298,8 @@ test("shixiseng: generic agent detects the page and posts the JD body", () => {
   buttons[0].click();
   return waitForPost(window).then(() => {
     const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.equal(payload.job_page_url, SHIXISENG_URL);
-    assert.match(payload.jd_text, /任职资格/);
-    assert.ok(!("_ld_description" in payload));
+    assert.equal(payload.url, SHIXISENG_URL);
+    assert.match(payload.text, /任职资格/);
   });
 });
 
@@ -364,10 +376,10 @@ test("careers: unrecognized job page still offers the region picker", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 区域抓取：点选任意元素即用其正文入库                                  */
+/* 区域抓取：点选任意元素即用其正文暂存                                  */
 /* ------------------------------------------------------------------ */
 
-test("region picker ingests the clicked element's text", () => {
+test("region picker stages the clicked element's text", () => {
   const window = loadCollector(PLAIN_PAGE);
   window.__RA_DEBUG.startRegionPick();
   const target = window.document.createElement("div");
@@ -378,11 +390,12 @@ test("region picker ingests the clicked element's text", () => {
   target.click();
 
   return waitForPost(window).then(() => {
-    assert.equal(window.__RA_POSTS.length, 1, "one ingest POST");
-    const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.match(payload.jd_text, /负责交易链路的后端服务设计与开发/);
-    assert.ok(!("_container_kind" in payload), "internal fields are stripped");
+    assert.equal(window.__RA_POSTS.length, 1, "one capture POST");
+    const post = window.__RA_POSTS[0];
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    assert.deepEqual(Object.keys(post.payload).sort(), ["text", "title", "url"]);
+    assert.match(post.payload.text, /负责交易链路的后端服务设计与开发/);
+    assert.ok(post.payload.title, "page title is carried into the snapshot");
   });
 });
 
@@ -421,20 +434,19 @@ test("recruit: plain article page stays quiet", () => {
   assert.equal(window.document.querySelectorAll("#ra-ingest-agent").length, 0);
 });
 
-test("recruit: 抓取整页正文 ingests the page body", () => {
+test("recruit: 捕获整页正文 stages the page body", () => {
   const window = loadCollector(RECRUIT_LIST_PAGE, {
     url: "https://jobs.example.com/social",
   });
   window.document.querySelector("#ra-ingest-page").click();
   return waitForPost(window).then(() => {
     const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.match(payload.jd_text, /高级后端工程师/);
-    assert.match(payload.jd_text, /五险一金/);
+    assert.match(payload.text, /高级后端工程师/);
+    assert.match(payload.text, /五险一金/);
     assert.doesNotMatch(
-      payload.jd_text,
-      /检测到招聘信息|抓取页面区域|抓取整页正文|连接自检/,
-      "collector's own UI must not leak into the ingested text",
+      payload.text,
+      /检测到招聘信息|抓取页面区域|捕获整页正文|连接自检/,
+      "collector's own UI must not leak into the captured text",
     );
   });
 });
@@ -460,10 +472,10 @@ test("agent: heuristic page without JSON-LD is detected via anchors and expanded
   buttons[0].click();
   return waitForPost(window).then(() => {
     const post = window.__RA_POSTS[0];
-    assert.equal(post.payload.site, "agent");
-    assert.match(post.payload.jd_text, /岗位职责/);
-    assert.match(post.payload.jd_text, /期待你的加入/, "expand-all clicked first");
-    assert.ok(post.payload.salary_text.includes("25-40K"), "salary captured");
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    assert.match(post.payload.text, /岗位职责/);
+    assert.match(post.payload.text, /期待你的加入/, "expand-all clicked first");
+    assert.match(post.payload.text, /25-40K/, "salary captured in snapshot");
   });
 });
 
@@ -497,4 +509,26 @@ test("agent: pushState navigation re-runs detection (SPA support)", () => {
       "button appears after SPA navigation to a job page",
     );
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* 捕获成功反馈：给出指向确认页的可点击链接                              */
+/* ------------------------------------------------------------------ */
+
+test("agent: successful capture links to the workbench confirmation page", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    captureId: "cap 1",
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  await waitForPost(window);
+  const feedback = await waitForFeedback(window, "去确认页");
+  assert.ok(feedback, "capture feedback should be visible");
+  const link = feedback.querySelector("a");
+  assert.ok(link, "confirmation link should be rendered");
+  assert.equal(link.textContent, "去确认页");
+  assert.equal(
+    link.getAttribute("href"),
+    "http://127.0.0.1:8123/#/capture/cap%201",
+  );
 });

@@ -202,7 +202,7 @@ function celebrateOffer(job) {
 const ROUTE_LABELS = {
   resume: "简历中心",
   jobs: "职位",
-  capture: "书签捕获",
+  capture: "页面捕获",
   workspace: "对齐工作台",
   settings: "系统设置",
   dashboard: "驾驶舱",
@@ -215,7 +215,7 @@ const PAGE_META = {
   review: ["投递复盘", "每周投递节奏、停滞预警与归因对比"],
   workspace: ["对齐工作台", "看岗位、审改写建议、保存定稿"],
   jobs: ["职位", "粘贴 JD、筛选岗位与记录投递"],
-  capture: ["书签捕获", "核对捕获字段后确认入库"],
+  capture: ["页面捕获", "核对捕获字段后确认入库"],
   resume: ["简历中心", "管理简历版本与体检结果"],
   settings: ["系统设置", "捕获岗位、连接 AI 助手与自动化规则"],
 };
@@ -996,7 +996,7 @@ function settingsMoreListHtml(settingsLoadFailed) {
     </div>`;
 }
 
-const CAPTURE_BOOKMARKLET_PATH = "/static/capture-bookmarklet.js?v=83";
+const CAPTURE_BOOKMARKLET_PATH = "/static/capture-bookmarklet.js?v=84";
 
 function captureBookmarkletHref(source, token) {
   if (!source || !token) return "";
@@ -1028,6 +1028,83 @@ function syncCaptureBookmarklet() {
   });
 }
 
+function captureUserscriptCardHtml(token, settingsLoadFailed) {
+  const ready = !settingsLoadFailed && Boolean(token);
+  const origin =
+    window.location && /^https?:/i.test(window.location.protocol || "")
+      ? window.location.origin
+      : "http://127.0.0.1:8000";
+  const status = settingsLoadFailed
+    ? "设置读取失败，暂时无法确认配对状态；请刷新后重试。"
+    : !token
+      ? "本地摄入 Token 尚未生成；生成后再到油猴脚本里配对。"
+      : "本地摄入 Token 已生成；安装脚本后填入服务地址与 Token 即可开始捕获。";
+  return `<section class="panel capture-bookmarklet-card" data-capture-userscript-panel>
+    <div class="panel-head">
+      <div>
+        <h2>油猴捕获岗位</h2>
+        <p>主入口 · 任意招聘 / 企业官网页面 · 先暂存，再回确认页核对入库</p>
+      </div>
+      <span class="badge ${ready ? "badge-green" : "badge-amber"}">${ready ? "主入口" : "待配对"}</span>
+    </div>
+    <div class="panel-body">
+      <p class="capture-bookmarklet__lead">装好油猴脚本，任意岗位页一键带到确认页，核对后才入库。</p>
+      ${ready ? "" : `<p class="capture-bookmarklet__status small muted">${esc(status)}</p>`}
+      <div class="capture-bookmarklet__actions">
+        <button class="btn btn-primary btn-sm" type="button" data-action="copy-local-ingest-token" ${
+          ready ? "" : "disabled"
+        }>复制本地摄入 Token</button>
+        <span class="capture-bookmarklet__drag-hint small muted">把 Token 贴进油猴脚本的配置框；重置 Token 后需重新填入。</span>
+      </div>
+      <ol class="capture-bookmarklet__steps">
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>安装 Tampermonkey</strong>
+            <span>Chrome / Edge / Firefox 均可；装好后打开油猴管理面板。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>粘贴 / 导入 resualign-collector.user.js</strong>
+            <span>新建脚本后粘贴 ResuAlign 根目录的脚本全文并保存，或从文件导入该 <code>.user.js</code>。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>填服务地址与本地摄入 Token</strong>
+            <span>首次打开任意页面会弹出配置框；服务地址填当前工作台地址 <code>${esc(origin)}</code>，Token 点上方复制。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>划词 / 一键捕获</strong>
+            <span>在岗位页点「一键捕获岗位」，或划选 JD 后点「捕获选区 JD」。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>回确认页核对入库</strong>
+            <span>脚本给出「去确认页」链接；核对字段、低置信高亮与去重提示，确认后才建岗位。</span>
+          </span>
+        </li>
+      </ol>
+      <div class="capture-bookmarklet__fallback small">
+        <strong>书签备选：</strong>不装油猴时可用下方「书签捕获岗位（备选）」，原功能全部保留。
+      </div>
+      <details class="capture-bookmarklet__faq">
+        <summary>说明 / FAQ（安装、Token、解析与去重）</summary>
+        <ul>
+          <li><strong>只读与安全：</strong>油猴脚本只读取当前页面标题、URL 与可见正文（优先选中文本），不读 Cookie、localStorage 或登录态；不新增站点专用 DOM 选择器，也不绕过登录墙或验证码。</li>
+          <li><strong>Token 与本机地址：</strong>内容只提交到本机回环地址 <code>127.0.0.1</code> 的 <code>/api/capture</code>，并携带工作台生成的本地摄入 Token；缺少或错误 Token 会被拒绝并给出可读原因，Token 不会写进日志或仓库。重置 Token 后在脚本「设置 / 连接自检」里重新填入即可。</li>
+          <li><strong>解析与降级：</strong>工作台先暂存原文快照，再用 AI 解析岗位、公司、城市、薪资、学历、届别、职责与要求；同一份原文最多调用 1 次模型并走缓存，计入现有每日额度。模型不可用、超时或额度用尽时会降级为手填，仍可修改后确认入库。</li>
+          <li><strong>重复提示：</strong>同 URL 或同公司 + 同一岗位名只提示疑似重复，可「打开已有」或「仍新建」，不会自动合并或覆盖已有岗位。</li>
+          <li><strong>权限排查：</strong>若首次请求本机服务被浏览器拦截，请允许当前站点访问「本地网络」并允许油猴访问 <code>127.0.0.1</code>；脚本内「设置 / 连接自检」会显示具体原因。</li>
+        </ul>
+      </details>
+    </div>
+  </section>`;
+}
+
 function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
   const ready = Boolean(source && token);
   const href = captureBookmarkletHref(source, token);
@@ -1041,13 +1118,13 @@ function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
   return `<section class="panel capture-bookmarklet-card" data-capture-bookmarklet-panel>
     <div class="panel-head">
       <div>
-        <h2>书签捕获岗位</h2>
-        <p>任意招聘 / 企业官网页面 · 只读标题、URL 与可见正文</p>
+        <h2>书签捕获岗位（备选）</h2>
+        <p>备选入口 · 不装油猴时使用 · 任意页面只读标题、URL 与可见正文</p>
       </div>
-      <span class="badge ${ready ? "badge-green" : "badge-amber"}">${ready ? "可用" : "未就绪"}</span>
+      <span class="badge ${ready ? "badge-gray" : "badge-amber"}">${ready ? "备选" : "未就绪"}</span>
     </div>
     <div class="panel-body">
-      <p class="capture-bookmarklet__lead">点一下书签，招聘页 JD 自动进 ResuAlign，不用复制粘贴。</p>
+      <p class="capture-bookmarklet__lead">不装油猴时，点一下书签也能把招聘页 JD 带到确认页。</p>
       ${ready ? "" : `<p class="capture-bookmarklet__status small muted">${esc(status)}</p>`}
       <div class="capture-bookmarklet__actions">
         <a class="btn btn-primary${ready ? "" : " is-disabled"}" data-capture-bookmarklet draggable="true" ${
@@ -1099,7 +1176,7 @@ function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
             <span>预填字段可改可删；琥珀色为低置信，确认后才建岗位。</span>
           </div>
         </div>
-        <p class="small muted capture-bookmarklet__flow-note">入库后在职位列表看到「书签捕获」标记，点开岗位详情可回看捕获 URL 与原始快照。</p>
+        <p class="small muted capture-bookmarklet__flow-note">入库后在职位列表看到「页面捕获」标记，点开岗位详情可回看捕获 URL 与原始快照。</p>
       </div>
       <details class="capture-bookmarklet__faq">
         <summary>说明 / FAQ（本机地址、Token、解析与去重）</summary>
@@ -1108,7 +1185,7 @@ function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
           <li><strong>Token 与本机地址：</strong>内容只提交到本机回环地址 <code>127.0.0.1</code> 的 <code>/api/capture</code>，并携带工作台生成的本地摄入 Token；缺少或错误 Token 会被拒绝并给出可读原因，Token 不会写进日志或仓库。重置 Token 后请重新拖一次书签（或重新复制代码更新书签）。</li>
           <li><strong>解析与降级：</strong>同一份原文最多调用 1 次 AI 并走缓存，计入现有每日额度；模型不可用、超时或额度用尽时会降级为手填，仍可修改后确认入库。</li>
           <li><strong>重复提示：</strong>同 URL 或同公司 + 同岗位名只提示疑似重复，可「打开已有」或「仍新建」，不会自动合并或覆盖已有岗位。</li>
-          <li><strong>入库之后：</strong>捕获岗位与粘贴/导入的岗位在同一张表、同一套状态机，策略、对齐、导出与投递记录照常可用。旧的油猴脚本 / 浏览器扩展路径仍保留在专家模式，互不影响。</li>
+          <li><strong>入口关系：</strong>油猴脚本是上方主入口，书签是本卡片备选；两者共用 <code>/api/capture</code> 暂存与确认页，入库岗位与粘贴/导入岗位同表同状态机。</li>
         </ul>
       </details>
     </div>
@@ -1238,7 +1315,7 @@ async function renderSettingsView(app) {
             <div class="panel-head">
               <div>
                 <h2>本地摄入 Token</h2>
-                <p>油猴脚本访问 /api/jobs/local-ingest 的密钥</p>
+                <p>油猴脚本 / 书签调用 /api/capture 的配对密钥</p>
               </div>
               <button class="btn btn-outline btn-sm" type="button" data-action="reset-local-ingest-token">重置</button>
             </div>
@@ -1254,12 +1331,12 @@ async function renderSettingsView(app) {
             <div class="panel-head">
               <div>
                 <h2>扩展配对状态</h2>
-                <p>浏览器扩展 / 油猴脚本通过本地摄入 Token 入库</p>
+                <p>油猴脚本 / 书签通过本地摄入 Token 配对捕获</p>
               </div>
               <span class="badge ${ingestTokenReady ? "badge-green" : "badge-gray"}">${ingestTokenReady ? "Token 已生成" : "Token 未生成"}</span>
             </div>
             <div class="panel-body">
-              <p class="small muted">${ingestTokenReady ? "本地摄入 Token 已生成，扩展可携带该 Token 调用 /api/jobs/local-ingest；扩展/脚本版本由本机安装，本页不臆造。" : "尚未生成本地摄入 Token，扩展暂无可用的入库凭证。"}</p>
+              <p class="small muted">${ingestTokenReady ? "本地摄入 Token 已生成，油猴脚本与书签可携带该 Token 调用 /api/capture 暂存原文；旧的 /api/jobs/local-ingest 接口仍保留。" : "尚未生成本地摄入 Token，捕获暂无可用的配对凭证。"}</p>
             </div>
           </section>
           ${roleBindingsPanelHtml(
@@ -1284,6 +1361,10 @@ async function renderSettingsView(app) {
       </div>
       <div class="settings-columns">
         <div class="settings-col settings-col--left">
+          ${captureUserscriptCardHtml(
+            state.settings.local_ingest_token,
+            settingsLoadFailed,
+          )}
           ${captureBookmarkletCardHtml(
             state.captureBookmarkletSource,
             state.settings.local_ingest_token,
@@ -2839,7 +2920,7 @@ const actions = {
     const node = $("[data-local-ingest-token]");
     if (node) node.textContent = body.local_ingest_token;
     syncCaptureBookmarklet();
-    toast("本地摄入 Token 已重置，请同步更新油猴脚本并重新拖入捕获书签", "success");
+    toast("本地摄入 Token 已重置，请同步更新油猴脚本；使用书签备选时需重新拖入书签", "success");
   },
   /* Sprint 5 T2: LLM 节点管理（新增 / 编辑 / 测试 / 激活 / 删除）。 */
   "llm-node-add": () => {

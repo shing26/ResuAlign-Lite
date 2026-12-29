@@ -33,7 +33,7 @@ test("jobSourceBadge only marks capture-sourced jobs", () => {
   assert.equal(jobSourceBadge({ source_type: "paste" }), "");
   assert.equal(jobSourceBadge(null), "");
   const badge = jobSourceBadge({ source_type: "capture" });
-  assert.match(badge, /书签捕获/);
+  assert.match(badge, /页面捕获/);
   assert.match(badge, /data-source-badge="capture"/);
 });
 
@@ -78,6 +78,7 @@ test("main.js routes capture and builds the bookmarklet at runtime", () => {
   assert.match(main, /__RESUALIGN_SERVER__/);
   assert.match(main, /__RESUALIGN_TOKEN__/);
   assert.match(main, /syncCaptureBookmarklet\(\);/);
+  assert.match(main, /function captureUserscriptCardHtml/);
 });
 
 test("capture view only calls the icon factory with supported sizes and names", () => {
@@ -92,14 +93,20 @@ test("capture view only calls the icon factory with supported sizes and names", 
   }
 });
 
-test("capture guidance leads with the value sentence, 3 plain steps and walkthrough", () => {
+test("capture guidance leads with userscript capture and keeps bookmarklet fallback", () => {
   const main = read("main.js");
-  assert.match(main, /点一下书签，招聘页 JD 自动进 ResuAlign，不用复制粘贴。/);
-  assert.match(main, /<strong>拖书签到书签栏<\/strong>/);
-  assert.match(main, /<strong>打开岗位页选中 JD 文本<\/strong>/);
-  assert.match(main, /<strong>点书签回确认页核对入库<\/strong>/);
-  assert.match(main, /按住按钮拖到浏览器书签栏，松开即安装/);
+  assert.match(main, /油猴捕获岗位/);
+  assert.match(main, /主入口/);
+  assert.match(main, /<strong>安装 Tampermonkey<\/strong>/);
+  assert.match(main, /<strong>粘贴 \/ 导入 resualign-collector\.user\.js<\/strong>/);
+  assert.match(main, /<strong>填服务地址与本地摄入 Token<\/strong>/);
+  assert.match(main, /<strong>划词 \/ 一键捕获<\/strong>/);
+  assert.match(main, /<strong>回确认页核对入库<\/strong>/);
+  assert.match(main, /去确认页/);
+  assert.match(main, /书签捕获岗位（备选）/);
+  assert.match(main, /备选入口/);
   assert.match(main, /data-action="copy-capture-bookmarklet"/);
+  assert.match(main, /data-capture-bookmarklet/);
   assert.match(main, />复制代码<\/button>/);
   assert.match(main, /书签栏没显示？/);
   assert.match(main, /书签管理器/);
@@ -108,23 +115,41 @@ test("capture guidance leads with the value sentence, 3 plain steps and walkthro
   assert.match(main, /第一次用会看到什么（岗位页 → 捕获 → 确认页）/);
 });
 
-test("capture guidance keeps internal jargon inside the folded FAQ", () => {
+test("capture guidance keeps deep details inside the folded FAQ", () => {
   const main = read("main.js");
   const start = main.indexOf("function captureBookmarkletCardHtml(");
+  const userscriptStart = main.indexOf("function captureUserscriptCardHtml(");
   const end = main.indexOf("async function renderSettingsView(", start);
-  assert.ok(start > 0 && end > start, "capture card renderer should exist");
-  const card = main.slice(start, end);
+  assert.ok(userscriptStart > 0 && end > userscriptStart, "capture card renderers should exist");
+  const userscriptCard = main.slice(userscriptStart, start);
+  const bookmarkletCard = main.slice(start, end);
+
+  const userscriptFaqAt = userscriptCard.indexOf('<details class="capture-bookmarklet__faq">');
+  assert.ok(userscriptFaqAt > 0, "userscript folded FAQ must exist");
+  const userscriptFirstScreen = userscriptCard.slice(0, userscriptFaqAt);
+  for (const term of ["/api/capture", "回环", "localStorage"]) {
+    assert.ok(
+      !userscriptFirstScreen.includes(term),
+      `deep term must stay in userscript FAQ: ${term}`,
+    );
+  }
+  const userscriptFaq = userscriptCard.slice(userscriptFaqAt);
+  for (const term of ["/api/capture", "127.0.0.1", "回环", "localStorage"]) {
+    assert.ok(userscriptFaq.includes(term), `userscript FAQ should retain detail: ${term}`);
+  }
+
+  const card = bookmarkletCard;
   const faqAt = card.indexOf('<details class="capture-bookmarklet__faq">');
   assert.ok(faqAt > 0, "folded FAQ details must exist");
   const firstScreen = card.slice(0, faqAt);
-  for (const term of ["Token", "127.0.0.1", "回环", "油猴", "专家模式"]) {
+  for (const term of ["Token", "127.0.0.1", "回环", "专家模式"]) {
     assert.ok(
       !firstScreen.includes(term),
       `internal term must stay out of first screen: ${term}`,
     );
   }
   const faq = card.slice(faqAt);
-  for (const term of ["Token", "127.0.0.1", "/api/capture", "油猴", "专家模式"]) {
+  for (const term of ["Token", "127.0.0.1", "/api/capture", "油猴"]) {
     assert.ok(faq.includes(term), `FAQ should retain detail: ${term}`);
   }
 });
@@ -134,21 +159,23 @@ test("settings renders capture guidance before AI setup in the left column", () 
   const columnsAt = main.indexOf('<div class="settings-columns">');
   const leftAt = main.indexOf('<div class="settings-col settings-col--left">', columnsAt);
   assert.ok(columnsAt > 0 && leftAt > columnsAt, "settings columns should exist");
-  const captureAt = main.indexOf("captureBookmarkletCardHtml(", leftAt);
+  const userscriptAt = main.indexOf("captureUserscriptCardHtml(", leftAt);
+  const bookmarkletAt = main.indexOf("captureBookmarkletCardHtml(", leftAt);
   const llmAt = main.indexOf("simpleLlmSetupHtml(", leftAt);
-  assert.ok(captureAt > leftAt, "capture card should render in the left column");
+  assert.ok(userscriptAt > leftAt, "userscript capture card should render in the left column");
+  assert.ok(bookmarkletAt > userscriptAt, "bookmarklet fallback should follow userscript capture");
+  assert.ok(bookmarkletAt < llmAt, "capture guidance should precede AI setup");
   assert.ok(llmAt > leftAt, "AI setup should render in the left column");
-  assert.ok(captureAt < llmAt, "capture guidance should precede AI setup");
 });
 
 test("user guide mirrors the revised capture guidance", () => {
   const guide = readFileSync(join(here, "../../docs/user-guide.md"), "utf8");
-  assert.match(guide, /点一下书签，招聘页 JD 自动进 ResuAlign，不用复制粘贴。/);
-  assert.match(guide, /拖书签到书签栏/);
-  assert.match(guide, /打开岗位页选中 JD 文本/);
-  assert.match(guide, /点书签回确认页核对入库/);
-  assert.match(guide, /复制代码/);
-  assert.match(guide, /书签管理器/);
+  assert.match(guide, /油猴为主/);
+  assert.match(guide, /书签备选/);
+  assert.match(guide, /Tampermonkey/);
+  assert.match(guide, /resualign-collector\.user\.js/);
+  assert.match(guide, /填服务地址与本地摄入 Token/);
+  assert.match(guide, /去确认页/);
   assert.match(guide, /岗位页 → 捕获 → 确认页/);
-  assert.match(guide, /说明 \/ FAQ/);
+  assert.match(guide, /书签管理器/);
 });

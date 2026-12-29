@@ -1,6 +1,6 @@
-# ADR-0072：通用书签捕获与确认入库（捕获/解析拆分、回环令牌边界、留档去重）
+# ADR-0072：通用捕获与确认入库（捕获/解析拆分、回环令牌边界、留档去重）
 
-- 状态：已采纳（2026-12-28，RA-INTAKE-1）
+- 状态：已采纳（2026-12-28，RA-INTAKE-1；v1.1 入口修订 2026-12-29，owner 裁决 e4997）
 - 关联：ADR-0057（采集器入库字段与去重修复）；ADR-0028（油猴采集器）；
   ADR-0071（岗位策略层）；#100（统一 JSON 错误形状）；#103（节点熔断）
 
@@ -13,13 +13,35 @@
 整个入库流程。同时真实岗位 JD 需要留档以便回看，重复岗位只能提示去重而不
 自动合并覆盖已有记录。
 
+2026-12-29 owner 裁决 e4997 将捕获入口形态修订为 v1.1：油猴脚本为主入口，
+书签小工具降级为备选；捕获/解析拆分、确认入库、回环令牌边界、留档与去重等
+其余决定不变。
+
+## v1.1 修订（2026-12-29，owner 裁决 e4997）
+
+- **入口形态**：捕获主入口改为升级现有 `resualign-collector.user.js`：任意
+  招聘 / 官网岗位页用通用页启发式与 JSON-LD 提取，配合划词浮层抓取标题、
+  URL 与 JD 正文，`POST /api/capture` 暂存后给出「去确认页」链接，在工作台
+  确认页核对字段、置信度、低置信高亮、去重提示与原文快照后确认入库。服务
+  地址与 Token 继续使用 `GM_setValue`；设置页提供安装与配对引导。
+- **书签备选**：`src/resualign/static/capture-bookmarklet.js` 与既有
+  `/api/capture` 链路保留不删；设置页原书签卡片保留全部功能并标记为「备选」。
+- **旧接口保留**：旧 `/api/jobs/local-ingest` 接口保留不删，既有语义与测试
+  不变；油猴脚本不再默认调用它。
+- **边界不变**：不新增站点专用 DOM 选择器（既有实习僧兼容逻辑不扩大），
+  不读 Cookie / localStorage / sessionStorage 登录态，不绕登录墙或验证码，
+  不把真实 JD / 简历 / 令牌 / 个人项目名写入仓库。
+
 ## 决策
 
-1. **捕获与解析拆分**：新增通用书签脚本
-   `src/resualign/static/capture-bookmarklet.js`，只读取 `document.title`、
-   `location.href`、优先 `window.getSelection()`、否则 `document.body.innerText`，
-   `POST /api/capture`。脚本不包含任何站点专用 DOM 选择器，不读取 Cookie /
-   localStorage / sessionStorage / 登录态，不登录、不自动投递。脚本内只有
+1. **捕获与解析拆分**：v1.1 主入口使用升级后的油猴脚本
+   `resualign-collector.user.js`：通用页启发式 + JSON-LD 识别，配合划词 /
+   区域 / 整页兜底，只读取页面标题、URL 与可见正文（优先选中文本），
+   `POST /api/capture` 暂存后由用户打开确认页。书签脚本
+   `src/resualign/static/capture-bookmarklet.js` 保留为备选，只读取
+   `document.title`、`location.href`、优先 `window.getSelection()`、否则
+   `document.body.innerText`；两者都不读取 Cookie / localStorage /
+   sessionStorage / 登录态，不登录、不自动投递。书签脚本内只有
    `__RESUALIGN_SERVER__` 与 `__RESUALIGN_TOKEN__` 占位符；工作台在设置页用
    当前 origin 与本地摄入 Token 实时替换后生成 `javascript:` 书签 URL，真实
    Token 不进仓库。
@@ -59,18 +81,19 @@
    LLM 调用。
 5. **留档与只提示去重**：原始快照随岗位保留，`GET /api/jobs/{job_id}` 返回
    `capture`（URL、原始正文、确认字段），列表摘要保留 `source_type` 供前端
-   显示「书签捕获」来源标记。确认前后按归一化 URL 或归一化「公司 + 岗位名」
+   显示「页面捕获」来源标记。确认前后按归一化 URL 或归一化「公司 + 岗位名」
    计算重复提示（`find_duplicate_hints`），仅提示「打开已有 / 仍新建」，不自动
    合并或覆盖。用户确认「仍新建」时以 `capture:<capture_id>` 作为独立
-   `dedupe_key` 创建新行，已有岗位保持不动。旧的 `/api/jobs/local-ingest`、
-   油猴脚本、粘贴与导入路径继续保留，语义不变。
+   `dedupe_key` 创建新行，已有岗位保持不动。旧的 `/api/jobs/local-ingest`
+   接口、粘贴与导入路径继续保留，语义不变；油猴脚本不再默认调用旧接口。
 6. **边界**：不做站点专用抓取、不绕登录墙或验证码、不自动投递或发送、不接
    JobFlow 或效招自动同步；不改对齐、策略或门禁语义；v1 不新增迁移，仅用
    `CREATE TABLE IF NOT EXISTS` 建表。
 
 ## 后果
 
-- 用户可在任意页面一键带入岗位原文，先确认后入库；取消不留下半成品。
+- 用户可在任意岗位页用油猴脚本一键带入岗位原文，先确认后入库；不装油猴时
+  书签小工具作为备选；取消不留下半成品。
 - 每次确认前至多新增 1 次 LLM 调用，同原文走缓存并受每日额度护栏约束；
   模型不可用时仍能手动完成入库。
 - 书签包含本机配对 Token；重置 Token 后需要重新把设置页按钮拖回书签栏。
