@@ -1024,6 +1024,22 @@ def _job_identity_key(
     )
 
 
+def _company_title_key(
+    company: str | None, title: str | None
+) -> str:
+    """Normalized company+title key used by the capture duplicate hint.
+
+    RA-INTAKE-1 treats "same company + same job title" as a hint to check
+    before creating a captured job, without treating location as part of the
+    hint (the same posting is often listed under several cities).
+    """
+    company_key = re.sub(r"\s+", " ", str(company or "").strip().lower())
+    title_key = re.sub(r"\s+", " ", str(title or "").strip().lower())
+    if not company_key or not title_key:
+        return ""
+    return f"{company_key}|{title_key}"
+
+
 def _parse_due_datetime(value: str | None) -> datetime | None:
     """Parse a stored follow-up due value into an aware/local datetime."""
     text = str(value or "").strip()
@@ -1362,6 +1378,7 @@ class JobLibraryStore(_SqliteStore):
         generated_at: float | None = None,
         dedupe_key: str | None = None,
         prefer_identity: bool = False,
+        allow_duplicate: bool = False,
         allowed_job_functions: Sequence[str] | None = None,
         allowed_seniorities: Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -1406,7 +1423,7 @@ class JobLibraryStore(_SqliteStore):
         # pasted row, or a rewritten JD body under the same identity) must
         # resolve to its first row, so every dedupe candidate is tested
         # before the insert; the UNIQUE index below stays the last guard.
-        if (
+        if not allow_duplicate and (
             self.find_duplicate(
                 tenant_id,
                 source_url=source_url,
@@ -1501,6 +1518,61 @@ class JobLibraryStore(_SqliteStore):
             except sqlite3.IntegrityError as exc:
                 raise UserStoreError("Duplicate job already exists") from exc
         return self.get_job(tenant_id, job_id)
+
+    def find_duplicate_hints(
+        self,
+        tenant_id: str,
+        *,
+        source_url: str | None = None,
+        company: str | None = None,
+        title: str | None = None,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Return existing jobs that look like the same posting (RA-INTAKE-1).
+
+        Capture confirmation only *hints* at duplicates ("open existing" vs
+        "create anyway"); it never auto-merges or overwrites. A match is
+        either the normalized source URL or the normalized company + title.
+        """
+        normalized_url = _normalize_source_url(source_url or "")
+        identity = _company_title_key(company, title)
+        if not normalized_url and not identity:
+            return []
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM library_jobs WHERE tenant_id = ? "
+                    "ORDER BY created_at ASC",
+                    (tenant_id,),
+                ).fetchall()
+        hints: list[dict[str, Any]] = []
+        for row in rows:
+            matched = ""
+            if (
+                normalized_url
+                and row["source_url"]
+                and _normalize_source_url(row["source_url"]) == normalized_url
+            ):
+                matched = "url"
+            elif identity and _company_title_key(
+                row["company"], row["title"]
+            ) == identity:
+                matched = "company_title"
+            if not matched:
+                continue
+            hints.append(
+                {
+                    "job_id": row["job_id"],
+                    "title": row["title"],
+                    "company": row["company"],
+                    "location": row["location"],
+                    "matched": matched,
+                }
+            )
+            if len(hints) >= max(1, int(limit)):
+                break
+        return hints
 
     def get_job(
         self, tenant_id: str, job_id: str

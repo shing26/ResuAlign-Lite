@@ -27,6 +27,7 @@ RESUME_POLISH = "resume_polish"
 BULLET_REWRITE = "bullet_rewrite"
 TAILOR = "tailor"
 STRATEGY = "strategy"
+CAPTURE_PARSE = "capture_parse"
 
 # Registry: stage -> prompt version. Keep this table the only place a stage
 # version is declared; modules re-export their constant from here.
@@ -79,6 +80,9 @@ _PROMPT_VERSIONS: dict[str, str] = {
     TAILOR: "v5",
     # RA-STRATEGY-1（2026-12-28）：JD 方向构成与底稿策略分析（只建议不写回）。
     STRATEGY: "v1",
+    # RA-INTAKE-1（2026-12-28）：书签捕获页面的字段解析（公司/岗位/城市/
+    # 职责/要求/学历届别，逐字证据 + 置信度；单次 LLM，同原文缓存）。
+    CAPTURE_PARSE: "v1",
 }
 
 STAGES: tuple[str, ...] = tuple(_PROMPT_VERSIONS)

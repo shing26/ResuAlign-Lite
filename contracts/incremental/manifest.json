@@ -53,13 +53,20 @@
     "/api/jobs/{job_id}/application",
     "/api/jobs/{job_id}/timeline",
     "/api/analytics/application-funnel",
-    "/api/jobs/{job_id}/resume-strategy"
+    "/api/jobs/{job_id}/resume-strategy",
+    "/api/capture",
+    "/api/capture/{capture_id}",
+    "/api/capture/{capture_id}/analyze",
+    "/api/capture/{capture_id}/confirm",
+    "/api/capture/{capture_id}/cancel"
   ],
   "operations": [],
   "schemas": [
     "AlignmentQuality",
     "AutomationRuleCreateRequest",
     "AutomationRuleUpdateRequest",
+    "CaptureConfirmRequest",
+    "CaptureRequest",
     "DashboardKPI",
     "DashboardQuickContinue",
     "DashboardResponse",

@@ -82,6 +82,7 @@ import {
   setCanvasRenderHook,
 } from "./kanban.js";
 import { renderJobHall, syncJobHallFromHash } from "./job-hall.js";
+import { renderCaptureView } from "./capture-view.js";
 import {
   applyAcceptedDiffsToDraft,
   applyDiffToDraft,
@@ -201,6 +202,7 @@ function celebrateOffer(job) {
 const ROUTE_LABELS = {
   resume: "简历中心",
   jobs: "职位",
+  capture: "页面捕获",
   workspace: "对齐工作台",
   settings: "系统设置",
   dashboard: "驾驶舱",
@@ -213,8 +215,9 @@ const PAGE_META = {
   review: ["投递复盘", "每周投递节奏、停滞预警与归因对比"],
   workspace: ["对齐工作台", "看岗位、审改写建议、保存定稿"],
   jobs: ["职位", "粘贴 JD、筛选岗位与记录投递"],
+  capture: ["页面捕获", "核对捕获字段后确认入库"],
   resume: ["简历中心", "管理简历版本与体检结果"],
-  settings: ["系统设置", "连接 AI 助手、配置节点与自动化规则"],
+  settings: ["系统设置", "捕获岗位、连接 AI 助手与自动化规则"],
 };
 
 function parseHash() {
@@ -453,6 +456,9 @@ async function handleRoute(app) {
       });
       break;
     }
+    case "capture":
+      await renderCaptureView(app, state.route.jobId);
+      break;
     case "job-hall": {
       /* #/job-hall 是合并前的入口，只做重定向别名；不保留第二套页面。 */
       applyJobsQuery();
@@ -955,8 +961,8 @@ function settingsMoreListHtml(settingsLoadFailed) {
   const tokenText = settingsLoadFailed
     ? "设置读取失败，暂时看不到 Token 状态"
     : token
-      ? "已生成，浏览器插件可直接入库"
-      : "尚未生成，首次入库时自动创建";
+      ? "已生成，油猴脚本可自动配对捕获"
+      : "尚未生成，打开工作台时自动创建";
 
   const roles =
     state.roleBindings && Array.isArray(state.roleBindings.roles)
@@ -990,8 +996,217 @@ function settingsMoreListHtml(settingsLoadFailed) {
     </div>`;
 }
 
+const CAPTURE_BOOKMARKLET_PATH = "/static/capture-bookmarklet.js?v=85";
+
+function captureBookmarkletHref(source, token) {
+  if (!source || !token) return "";
+  const origin =
+    window.location && /^https?:/i.test(window.location.protocol || "")
+      ? window.location.origin
+      : "";
+  if (!origin) return "";
+  const filled = String(source)
+    .replace(/__RESUALIGN_SERVER__/g, origin)
+    .replace(/__RESUALIGN_TOKEN__/g, String(token));
+  return `javascript:${encodeURIComponent(filled)}`;
+}
+
+function syncCaptureBookmarklet() {
+  const token = state.settings && state.settings.local_ingest_token;
+  const source = state.captureBookmarkletSource || "";
+  const href = captureBookmarkletHref(source, token);
+  $$("[data-capture-bookmarklet]").forEach((anchor) => {
+    if (href) {
+      anchor.setAttribute("href", href);
+      anchor.classList.remove("is-disabled");
+      anchor.setAttribute("aria-disabled", "false");
+    } else {
+      anchor.removeAttribute("href");
+      anchor.classList.add("is-disabled");
+      anchor.setAttribute("aria-disabled", "true");
+    }
+  });
+}
+
+function captureUserscriptCardHtml(token, settingsLoadFailed) {
+  const ready = !settingsLoadFailed && Boolean(token);
+  const origin =
+    window.location && /^https?:/i.test(window.location.protocol || "")
+      ? window.location.origin
+      : "http://127.0.0.1:8000";
+  const status = settingsLoadFailed
+    ? "设置读取失败，暂时无法确认配对状态；请刷新后重试。"
+    : !token
+      ? "本地摄入 Token 尚未生成；打开工作台后会自动创建，脚本随后可自动配对。"
+      : "本地摄入 Token 已生成；安装脚本后会自动获取并配对，无需手动复制。";
+  return `<section class="panel capture-bookmarklet-card" data-capture-userscript-panel>
+    <div class="panel-head">
+      <div>
+        <h2>油猴捕获岗位</h2>
+        <p>主入口 · 任意招聘 / 企业官网页面 · 装脚本 → 自动配对 → 捕获</p>
+      </div>
+      <span class="badge ${ready ? "badge-green" : "badge-amber"}" data-capture-pair-badge>${ready ? "已自动配对就绪" : "待配对"}</span>
+    </div>
+    <div class="panel-body">
+      <p class="capture-bookmarklet__lead">装好油猴脚本后自动获取本地摄入 Token（无需复制），任意岗位页一键带到确认页，核对后才入库。</p>
+      <div class="capture-bookmarklet__status small" data-capture-token-status>
+        <span class="badge ${ready ? "badge-green" : "badge-amber"}">${ready ? "Token 已生成 · 可复制" : "Token 待生成"}</span>
+        <span class="muted">${esc(status)}</span>
+      </div>
+      <div class="capture-bookmarklet__actions">
+        <button class="btn btn-primary btn-sm" type="button" data-action="copy-local-ingest-token" ${
+          ready ? "" : "disabled"
+        }>复制本地摄入 Token</button>
+        <span class="capture-bookmarklet__drag-hint small muted">脚本会自动配对，通常无需手动复制；此按钮作兜底，重置 Token 后脚本会在下次捕获时自动刷新。</span>
+      </div>
+      <div class="capture-bookmarklet__walkthrough" data-userscript-walkthrough>
+        <p class="capture-bookmarklet__section-title">装脚本 → 自动配对（无需复制 Token）→ 捕获</p>
+        <div class="capture-bookmarklet__flow">
+          <div class="capture-bookmarklet__flow-step"><strong>装脚本</strong><span>安装 Tampermonkey 并导入 .user.js</span></div>
+          <div class="capture-bookmarklet__flow-arrow" aria-hidden="true">→</div>
+          <div class="capture-bookmarklet__flow-step"><strong>自动配对</strong><span>无需复制 Token</span></div>
+          <div class="capture-bookmarklet__flow-arrow" aria-hidden="true">→</div>
+          <div class="capture-bookmarklet__flow-step"><strong>捕获</strong><span>任意岗位页一键去确认页</span></div>
+        </div>
+      </div>
+      <ol class="capture-bookmarklet__steps">
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>安装 Tampermonkey</strong>
+            <span>Chrome / Edge / Firefox 均可；装好后打开油猴管理面板。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>粘贴 / 导入 resualign-collector.user.js</strong>
+            <span>新建脚本后粘贴 ResuAlign 根目录的脚本全文并保存，或从文件导入该 <code>.user.js</code>。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>自动配对（无需复制 Token）</strong>
+            <span>首次打开任意页面会弹出配置框并自动获取本地摄入 Token；只需确认服务地址（从工作台打开会自动用当前地址 <code>${esc(origin)}</code>，否则用默认 / 上次保存值）。自动获取失败时可点「从工作台自动获取 Token」重试，或手动粘贴 + 连接自检兜底。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>划词 / 一键捕获</strong>
+            <span>在岗位页点「一键捕获岗位」，或划选 JD 后点「捕获选区 JD」。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>回确认页核对入库</strong>
+            <span>脚本给出「去确认页」链接；核对字段、低置信高亮与去重提示，确认后才建岗位。</span>
+          </span>
+        </li>
+      </ol>
+      <div class="capture-bookmarklet__fallback small">
+        <strong>书签备选：</strong>不装油猴时可用下方「书签捕获岗位（备选）」，原功能全部保留。
+      </div>
+      <details class="capture-bookmarklet__faq">
+        <summary>说明 / FAQ（自动配对、Token、解析与去重）</summary>
+        <ul>
+          <li><strong>只读与安全：</strong>油猴脚本只读取当前页面标题、URL 与可见正文（优先选中文本），不读 Cookie、localStorage 或登录态；不新增站点专用 DOM 选择器，也不绕过登录墙或验证码。</li>
+          <li><strong>自动配对与 Token：</strong>脚本通过本机 <code>/api/settings</code> 自动读取并保存本地摄入 Token（存于油猴 <code>GM_setValue</code>），首次配置与手动打开配置框都会自动尝试；服务端重置 Token 后，下次捕获遇到 401 会自动重新拉取并重试。自动获取被拒绝时，可点「从工作台自动获取 Token」或手动粘贴兜底。内容只提交到本机回环地址 <code>127.0.0.1</code> 的 <code>/api/capture</code>，Token 不会写进日志或仓库。</li>
+          <li><strong>解析与降级：</strong>工作台先暂存原文快照，再用 AI 解析岗位、公司、城市、薪资、学历、届别、职责与要求；同一份原文最多调用 1 次模型并走缓存，计入现有每日额度。模型不可用、超时或额度用尽时会降级为手填，仍可修改后确认入库。</li>
+          <li><strong>重复提示：</strong>同 URL 或同公司 + 同一岗位名只提示疑似重复，可「打开已有」或「仍新建」，不会自动合并或覆盖已有岗位。</li>
+          <li><strong>权限排查：</strong>若首次请求本机服务被浏览器拦截，请允许当前站点访问「本地网络」并允许油猴访问 <code>127.0.0.1</code>；脚本内「设置 / 连接自检」会显示具体原因。</li>
+        </ul>
+      </details>
+    </div>
+  </section>`;
+}
+
+function captureBookmarkletCardHtml(source, token, settingsLoadFailed) {
+  const ready = Boolean(source && token);
+  const href = captureBookmarkletHref(source, token);
+  const status = settingsLoadFailed
+    ? "设置读取失败，暂时无法生成书签；请刷新后重试。"
+    : !token
+      ? "书签准备中：稍后再拖到书签栏。"
+      : !source
+        ? "书签脚本加载失败；请确认本地服务已启动后刷新。"
+        : "书签已就绪，拖到书签栏即可使用。";
+  return `<section class="panel capture-bookmarklet-card" data-capture-bookmarklet-panel>
+    <div class="panel-head">
+      <div>
+        <h2>书签捕获岗位（备选）</h2>
+        <p>备选入口 · 不装油猴时使用 · 任意页面只读标题、URL 与可见正文</p>
+      </div>
+      <span class="badge ${ready ? "badge-gray" : "badge-amber"}">${ready ? "备选" : "未就绪"}</span>
+    </div>
+    <div class="panel-body">
+      <p class="capture-bookmarklet__lead">不装油猴时，点一下书签也能把招聘页 JD 带到确认页。</p>
+      ${ready ? "" : `<p class="capture-bookmarklet__status small muted">${esc(status)}</p>`}
+      <div class="capture-bookmarklet__actions">
+        <a class="btn btn-primary${ready ? "" : " is-disabled"}" data-capture-bookmarklet draggable="true" ${
+          href ? `href="${esc(href)}"` : 'aria-disabled="true"'
+        } title="按住拖到书签栏；在岗位页选中 JD 正文后点击">${icon("bookmark", 16)} 拖到书签栏</a>
+        <button class="btn btn-outline btn-sm" type="button" data-action="copy-capture-bookmarklet" ${
+          ready ? "" : "disabled"
+        } title="书签栏不可见时：复制代码后在书签管理器新建书签并粘贴到网址栏">复制代码</button>
+        <span class="capture-bookmarklet__drag-hint small muted">按住按钮拖到浏览器书签栏，松开即安装</span>
+      </div>
+      <ol class="capture-bookmarklet__steps">
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>拖书签到书签栏</strong>
+            <span>按住上面的按钮拖进书签栏；书签栏不可见时用下方「复制代码」备选。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>打开岗位页选中 JD 文本</strong>
+            <span>在招聘页划选 JD 正文；不选也可以，会抓取整页可见正文。</span>
+          </span>
+        </li>
+        <li>
+          <span class="capture-bookmarklet__step-body">
+            <strong>点书签回确认页核对入库</strong>
+            <span>核对字段，琥珀色为低置信；点「确认入库」才建岗位，取消不产生岗位。</span>
+          </span>
+        </li>
+      </ol>
+      <div class="capture-bookmarklet__fallback small">
+        <strong>书签栏没显示？</strong>点「复制代码」，打开浏览器书签管理器（Chrome / Edge：Ctrl+Shift+O）→ 新建书签 → 名称填「ResuAlign 捕获」，把复制的代码粘贴到「网址 / URL」栏即可。
+      </div>
+      <div class="capture-bookmarklet__walkthrough" data-capture-walkthrough>
+        <p class="capture-bookmarklet__section-title">第一次用会看到什么（岗位页 → 捕获 → 确认页）</p>
+        <div class="capture-bookmarklet__flow">
+          <div class="capture-bookmarklet__flow-step">
+            <strong>岗位页</strong>
+            <span>在招聘页选中 JD 正文（不选会抓整页可见正文）。</span>
+          </div>
+          <span class="capture-bookmarklet__flow-arrow" aria-hidden="true">→</span>
+          <div class="capture-bookmarklet__flow-step">
+            <strong>点书签捕获</strong>
+            <span>读取标题、网址和选中文本，自动打开确认页。</span>
+          </div>
+          <span class="capture-bookmarklet__flow-arrow" aria-hidden="true">→</span>
+          <div class="capture-bookmarklet__flow-step">
+            <strong>确认页核对入库</strong>
+            <span>预填字段可改可删；琥珀色为低置信，确认后才建岗位。</span>
+          </div>
+        </div>
+        <p class="small muted capture-bookmarklet__flow-note">入库后在职位列表看到「页面捕获」标记，点开岗位详情可回看捕获 URL 与原始快照。</p>
+      </div>
+      <details class="capture-bookmarklet__faq">
+        <summary>说明 / FAQ（本机地址、Token、解析与去重）</summary>
+        <ul>
+          <li><strong>只读与安全：</strong>书签只读取当前页面标题、URL 与可见正文（优先选中文本），不读 Cookie、localStorage 或登录态，也不含任何站点专用 DOM 选择器。</li>
+          <li><strong>Token 与本机地址：</strong>内容只提交到本机回环地址 <code>127.0.0.1</code> 的 <code>/api/capture</code>，并携带工作台生成的本地摄入 Token；缺少或错误 Token 会被拒绝并给出可读原因，Token 不会写进日志或仓库。重置 Token 后请重新拖一次书签（或重新复制代码更新书签）。</li>
+          <li><strong>解析与降级：</strong>同一份原文最多调用 1 次 AI 并走缓存，计入现有每日额度；模型不可用、超时或额度用尽时会降级为手填，仍可修改后确认入库。</li>
+          <li><strong>重复提示：</strong>同 URL 或同公司 + 同岗位名只提示疑似重复，可「打开已有」或「仍新建」，不会自动合并或覆盖已有岗位。</li>
+          <li><strong>入口关系：</strong>油猴脚本是上方主入口，书签是本卡片备选；两者共用 <code>/api/capture</code> 暂存与确认页，入库岗位与粘贴/导入岗位同表同状态机。</li>
+        </ul>
+      </details>
+    </div>
+  </section>`;
+}
+
 async function renderSettingsView(app) {
-  const [settings, status, nodes, rules, roleBindings] = await Promise.all([
+  const [settings, status, nodes, rules, roleBindings, bookmarkletSource] = await Promise.all([
     api("/api/settings").catch(() => null),
     api("/api/settings/status").catch((error) => ({
       _degraded: true,
@@ -1000,6 +1215,14 @@ async function renderSettingsView(app) {
     api("/api/llm/nodes").catch(() => []),
     api("/api/automation/rules").catch(() => []),
     api("/api/settings/role-bindings").catch(() => null),
+    fetch(CAPTURE_BOOKMARKLET_PATH)
+      .then((response) => (response && response.ok ? response.text() : ""))
+      .then((text) =>
+        typeof text === "string" && text.includes("__RESUALIGN_TOKEN__")
+          ? text
+          : "",
+      )
+      .catch(() => ""),
   ]);
   /* Module 7: partition degradation. If /api/settings/status fails, the
    * main body still renders (node list derives status); the bento shows
@@ -1013,6 +1236,7 @@ async function renderSettingsView(app) {
    * 模板里的状态一律读 state.settingsStatus，避免两套兜底口径再次分叉。 */
   const settingsLoadFailed = !(settings && typeof settings === "object");
   state.settings = settingsLoadFailed ? {} : settings;
+  state.captureBookmarkletSource = bookmarkletSource || "";
   state.settingsStatus =
     status && typeof status === "object" ? status : { _degraded: true };
   const settingsAuthCard = settingsAuthCardHtml({
@@ -1104,7 +1328,7 @@ async function renderSettingsView(app) {
             <div class="panel-head">
               <div>
                 <h2>本地摄入 Token</h2>
-                <p>油猴脚本访问 /api/jobs/local-ingest 的密钥</p>
+                <p>油猴脚本自动获取；手动复制仅作兜底</p>
               </div>
               <button class="btn btn-outline btn-sm" type="button" data-action="reset-local-ingest-token">重置</button>
             </div>
@@ -1113,19 +1337,19 @@ async function renderSettingsView(app) {
                 <code class="token-value" data-local-ingest-token>${esc(localIngestTokenText)}</code>
                 <button class="btn btn-secondary btn-sm" type="button" data-action="copy-local-ingest-token">复制</button>
               </div>
-              <p class="small muted">首次启动自动生成；重置后旧 Token 立即失效，需同步更新油猴脚本配置。</p>
+              <p class="small muted">首次启动自动生成；油猴脚本会在配置框和下次捕获遇到 401 时自动刷新，书签备选重置后仍需重新拖入。</p>
             </div>
           </section>
           <section class="settings-subpanel" data-extension-status-panel>
             <div class="panel-head">
               <div>
                 <h2>扩展配对状态</h2>
-                <p>浏览器扩展 / 油猴脚本通过本地摄入 Token 入库</p>
+                <p>油猴脚本 / 书签通过本地摄入 Token 配对捕获</p>
               </div>
               <span class="badge ${ingestTokenReady ? "badge-green" : "badge-gray"}">${ingestTokenReady ? "Token 已生成" : "Token 未生成"}</span>
             </div>
             <div class="panel-body">
-              <p class="small muted">${ingestTokenReady ? "本地摄入 Token 已生成，扩展可携带该 Token 调用 /api/jobs/local-ingest；扩展/脚本版本由本机安装，本页不臆造。" : "尚未生成本地摄入 Token，扩展暂无可用的入库凭证。"}</p>
+              <p class="small muted">${ingestTokenReady ? "本地摄入 Token 已生成，油猴脚本与书签可携带该 Token 调用 /api/capture 暂存原文；旧的 /api/jobs/local-ingest 接口仍保留。" : "尚未生成本地摄入 Token，捕获暂无可用的配对凭证。"}</p>
             </div>
           </section>
           ${roleBindingsPanelHtml(
@@ -1140,7 +1364,7 @@ async function renderSettingsView(app) {
     <div class="view view-scroll settings-view">
       <div class="settings-head">
         <div>
-          <p>连接 AI 助手、配置节点与自动化规则</p>
+          <p>捕获岗位、连接 AI 助手与自动化规则</p>
         </div>
         <div class="settings-head-actions">
           <span class="status-line" data-settings-status-line>${settingsStatusLineHtml()}</span>
@@ -1150,6 +1374,15 @@ async function renderSettingsView(app) {
       </div>
       <div class="settings-columns">
         <div class="settings-col settings-col--left">
+          ${captureUserscriptCardHtml(
+            state.settings.local_ingest_token,
+            settingsLoadFailed,
+          )}
+          ${captureBookmarkletCardHtml(
+            state.captureBookmarkletSource,
+            state.settings.local_ingest_token,
+            settingsLoadFailed,
+          )}
           ${settingsMode === "expert" ? expertPanelsHtml : simpleLlmSetupHtml(simpleSetupNode, simpleSetupNode ? (state.llmNodeTests || {})[simpleSetupNode.node_id] : null)}
           ${balanceTierHtml(state.settingsStatus)}
           ${localDataCardHtml(state.settingsStatus, state.settings)}
@@ -2678,6 +2911,18 @@ const actions = {
     }
     copyTextToClipboard(token, "本地摄入 Token 已复制");
   },
+  "copy-capture-bookmarklet": () => {
+    const token = state.settings && state.settings.local_ingest_token;
+    const href = captureBookmarkletHref(
+      state.captureBookmarkletSource || "",
+      token,
+    );
+    if (!href) {
+      toast("书签尚未就绪，请刷新后重试", "error");
+      return;
+    }
+    copyTextToClipboard(href, "书签代码已复制；到书签管理器新建书签，把代码粘贴到网址栏");
+  },
   "reset-local-ingest-token": async () => {
     const body = await api("/api/settings/local-ingest-token/reset", {
       method: "POST",
@@ -2687,7 +2932,8 @@ const actions = {
     }
     const node = $("[data-local-ingest-token]");
     if (node) node.textContent = body.local_ingest_token;
-    toast("本地摄入 Token 已重置，请同步更新油猴脚本", "success");
+    syncCaptureBookmarklet();
+    toast("本地摄入 Token 已重置；油猴脚本会在下次捕获时自动刷新，书签备选需重新拖入", "success");
   },
   /* Sprint 5 T2: LLM 节点管理（新增 / 编辑 / 测试 / 激活 / 删除）。 */
   "llm-node-add": () => {

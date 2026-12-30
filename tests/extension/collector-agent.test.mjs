@@ -15,34 +15,113 @@ const USERSCRIPT = readFileSync(
 );
 
 /** 构造一个带 GM 桩的 happy-dom 页面并加载 userscript。
- *  GM_xmlhttpRequest 桩把每次摄入 payload 记进 window.__RA_POSTS，
- *  并回 200 created（不发起真实网络）。 */
+ *  GM_xmlhttpRequest 桩把每次捕获 payload 记进 window.__RA_POSTS，
+ *  并回 200 pending capture（不发起真实网络）。 */
 function loadCollector(
   html,
   {
     server = "http://127.0.0.1:8000",
     token = "tok",
     url = "http://example.com/job/1",
+    captureId = "cap-test",
+    settingsToken = "auto-tok",
+    settingsStatus = 200,
+    settingsScript = null,
+    captureStatuses = null,
   } = {},
 ) {
   const window = new Window({ url });
   window.__GM = {};
+  const settingsQueue = Array.isArray(settingsScript)
+    ? settingsScript.slice()
+    : null;
+  const captureQueue = Array.isArray(captureStatuses)
+    ? captureStatuses.slice()
+    : null;
   window.GM_setValue = (k, v) => {
     window.__GM[k] = String(v);
   };
   window.GM_getValue = (k, d) => (k in window.__GM ? window.__GM[k] : d);
+  window.__RA_REQUESTS = [];
   window.__RA_POSTS = [];
   window.GM_xmlhttpRequest = (opts) => {
+    const method = String(opts.method || "GET").toUpperCase();
+    const headers = opts.headers || {};
+    window.__RA_REQUESTS.push({
+      method,
+      url: opts.url,
+      headers,
+      data: opts.data,
+    });
+    if (method === "GET") {
+      if (/\/api\/settings$/.test(String(opts.url || ""))) {
+        const planned =
+          settingsQueue && settingsQueue.length
+            ? settingsQueue.length > 1
+              ? settingsQueue.shift()
+              : settingsQueue[0]
+            : null;
+        const status =
+          planned && planned.status !== undefined
+            ? planned.status
+            : settingsStatus;
+        const tokenValue =
+          planned && "token" in planned ? planned.token : settingsToken;
+        setTimeout(() => {
+          if (!opts.onload) return;
+          if (status >= 200 && status < 300) {
+            opts.onload({
+              status,
+              responseText: JSON.stringify({
+                local_ingest_token: tokenValue,
+              }),
+            });
+          } else {
+            opts.onload({
+              status,
+              responseText: JSON.stringify({
+                detail: { reason: "unauthorized" },
+              }),
+            });
+          }
+        }, 0);
+        return;
+      }
+      setTimeout(() => {
+        if (opts.onload) {
+          opts.onload({
+            status: 200,
+            responseText: JSON.stringify({ status: "ok" }),
+          });
+        }
+      }, 0);
+      return;
+    }
     window.__RA_POSTS.push({
       url: opts.url,
-      token: (opts.headers || {})["X-ResuAlign-Token"],
+      token: headers["X-ResuAlign-Token"],
       payload: JSON.parse(opts.data || "{}"),
     });
+    const status =
+      captureQueue && captureQueue.length ? captureQueue.shift() : 200;
     setTimeout(() => {
-      if (opts.onload) {
+      if (!opts.onload) return;
+      if (status >= 200 && status < 300) {
         opts.onload({
-          status: 200,
-          responseText: JSON.stringify({ status: "created", job_id: "j-test" }),
+          status,
+          responseText: JSON.stringify({
+            capture_id: captureId,
+            status: "pending",
+            source: "capture",
+            fields: {},
+          }),
+        });
+      } else {
+        opts.onload({
+          status,
+          responseText: JSON.stringify({
+            detail: { code: "invalid_token", reason: "Token 无效或已重置" },
+          }),
         });
       }
     }, 0);
@@ -60,6 +139,25 @@ async function waitForPost(window) {
   while (Date.now() < deadline && window.__RA_POSTS.length === 0) {
     await new Promise((r) => setTimeout(r, 100));
   }
+}
+
+async function waitForFeedback(window, text) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const node = window.document.querySelector("[data-ra-feedback]");
+    if (node && String(node.textContent || "").includes(text)) return node;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return window.document.querySelector("[data-ra-feedback]");
+}
+
+async function waitFor(predicate, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  return predicate();
 }
 
 
@@ -200,30 +298,27 @@ const ARTICLE_PAGE = `<!doctype html><html><head>
 /* JSON-LD 岗位页：加载即出「一键提取岗位」，payload 字段正确             */
 /* ------------------------------------------------------------------ */
 
-test("agent: JSON-LD job page surfaces the one-click button and posts a clean payload", () => {
+test("agent: JSON-LD job page surfaces the one-click button and stages a clean capture payload", () => {
   const window = loadCollector(JSONLD_PAGE);
   const buttons = window.document.querySelectorAll("#ra-ingest-agent");
   assert.equal(buttons.length, 1, "agent button appears on job pages");
 
   buttons[0].click();
   return waitForPost(window).then(() => {
-    assert.equal(window.__RA_POSTS.length, 1, "one ingest POST");
+    assert.equal(window.__RA_POSTS.length, 1, "one capture POST");
     const post = window.__RA_POSTS[0];
-    assert.equal(post.url, "http://127.0.0.1:8000/api/jobs/local-ingest");
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
     assert.equal(post.token, "tok");
     const payload = post.payload;
-    assert.equal(payload.site, "agent");
+    assert.deepEqual(Object.keys(payload).sort(), ["text", "title", "url"]);
     assert.equal(payload.title, "Python 后端开发工程师");
-    assert.equal(payload.company, "示例科技");
     assert.equal(
-      payload.job_page_url,
+      payload.url,
       "http://example.com/job/1",
-      "job_page_url must survive the local `location` binding (regression)",
+      "captured URL must survive the local `location` binding (regression)",
     );
-    assert.match(payload.jd_text, /岗位职责/);
-    assert.doesNotMatch(payload.jd_text, /_ld_description/);
-    assert.ok(!("_ld_description" in payload), "internal field is stripped");
-    assert.ok(payload.jd_text.length >= 20, "JD text captured");
+    assert.match(payload.text, /岗位职责/);
+    assert.ok(payload.text.length >= 20, "JD text captured");
   });
 });
 
@@ -251,18 +346,19 @@ test("shixiseng: specific payload extracts real site fields and page URL", () =>
   assert.ok(payload.jd_text.length >= 200, "full JD body captured");
 });
 
-test("shixiseng: specific button posts the corrected payload", () => {
+test("shixiseng: specific button stages the corrected payload", () => {
   const window = loadCollector(SHIXISENG_PAGE, { url: SHIXISENG_URL });
   const buttons = window.document.querySelectorAll("#ra-ingest-specific");
   assert.equal(buttons.length, 1, "specific button appears on detail pages");
 
   buttons[0].click();
   return waitForPost(window).then(() => {
-    const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "shixiseng");
+    const post = window.__RA_POSTS[0];
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    const payload = post.payload;
     assert.equal(payload.title, "java开发实习生");
-    assert.equal(payload.company, "华晟讯科技");
-    assert.equal(payload.job_page_url, SHIXISENG_URL);
+    assert.equal(payload.url, SHIXISENG_URL);
+    assert.match(payload.text, /任职资格/);
   });
 });
 
@@ -270,7 +366,7 @@ test("shixiseng: specific button posts the corrected payload", () => {
 /* 实习僧详情页：通用 Agent 也能识别（修复前 agent 按钮为 0）            */
 /* ------------------------------------------------------------------ */
 
-test("shixiseng: generic agent detects the page and posts the JD body", () => {
+test("shixiseng: generic agent detects the page and stages the JD body", () => {
   const window = loadCollector(SHIXISENG_PAGE, { url: SHIXISENG_URL });
   const buttons = window.document.querySelectorAll("#ra-ingest-agent");
   assert.equal(buttons.length, 1, "agent button now appears on shixiseng");
@@ -284,10 +380,8 @@ test("shixiseng: generic agent detects the page and posts the JD body", () => {
   buttons[0].click();
   return waitForPost(window).then(() => {
     const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.equal(payload.job_page_url, SHIXISENG_URL);
-    assert.match(payload.jd_text, /任职资格/);
-    assert.ok(!("_ld_description" in payload));
+    assert.equal(payload.url, SHIXISENG_URL);
+    assert.match(payload.text, /任职资格/);
   });
 });
 
@@ -364,10 +458,10 @@ test("careers: unrecognized job page still offers the region picker", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 区域抓取：点选任意元素即用其正文入库                                  */
+/* 区域抓取：点选任意元素即用其正文暂存                                  */
 /* ------------------------------------------------------------------ */
 
-test("region picker ingests the clicked element's text", () => {
+test("region picker stages the clicked element's text", () => {
   const window = loadCollector(PLAIN_PAGE);
   window.__RA_DEBUG.startRegionPick();
   const target = window.document.createElement("div");
@@ -378,11 +472,12 @@ test("region picker ingests the clicked element's text", () => {
   target.click();
 
   return waitForPost(window).then(() => {
-    assert.equal(window.__RA_POSTS.length, 1, "one ingest POST");
-    const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.match(payload.jd_text, /负责交易链路的后端服务设计与开发/);
-    assert.ok(!("_container_kind" in payload), "internal fields are stripped");
+    assert.equal(window.__RA_POSTS.length, 1, "one capture POST");
+    const post = window.__RA_POSTS[0];
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    assert.deepEqual(Object.keys(post.payload).sort(), ["text", "title", "url"]);
+    assert.match(post.payload.text, /负责交易链路的后端服务设计与开发/);
+    assert.ok(post.payload.title, "page title is carried into the snapshot");
   });
 });
 
@@ -421,20 +516,19 @@ test("recruit: plain article page stays quiet", () => {
   assert.equal(window.document.querySelectorAll("#ra-ingest-agent").length, 0);
 });
 
-test("recruit: 抓取整页正文 ingests the page body", () => {
+test("recruit: 捕获整页正文 stages the page body", () => {
   const window = loadCollector(RECRUIT_LIST_PAGE, {
     url: "https://jobs.example.com/social",
   });
   window.document.querySelector("#ra-ingest-page").click();
   return waitForPost(window).then(() => {
     const payload = window.__RA_POSTS[0].payload;
-    assert.equal(payload.site, "agent");
-    assert.match(payload.jd_text, /高级后端工程师/);
-    assert.match(payload.jd_text, /五险一金/);
+    assert.match(payload.text, /高级后端工程师/);
+    assert.match(payload.text, /五险一金/);
     assert.doesNotMatch(
-      payload.jd_text,
-      /检测到招聘信息|抓取页面区域|抓取整页正文|连接自检/,
-      "collector's own UI must not leak into the ingested text",
+      payload.text,
+      /检测到招聘信息|抓取页面区域|捕获整页正文|连接自检/,
+      "collector's own UI must not leak into the captured text",
     );
   });
 });
@@ -460,10 +554,10 @@ test("agent: heuristic page without JSON-LD is detected via anchors and expanded
   buttons[0].click();
   return waitForPost(window).then(() => {
     const post = window.__RA_POSTS[0];
-    assert.equal(post.payload.site, "agent");
-    assert.match(post.payload.jd_text, /岗位职责/);
-    assert.match(post.payload.jd_text, /期待你的加入/, "expand-all clicked first");
-    assert.ok(post.payload.salary_text.includes("25-40K"), "salary captured");
+    assert.equal(post.url, "http://127.0.0.1:8000/api/capture");
+    assert.match(post.payload.text, /岗位职责/);
+    assert.match(post.payload.text, /期待你的加入/, "expand-all clicked first");
+    assert.match(post.payload.text, /25-40K/, "salary captured in snapshot");
   });
 });
 
@@ -497,4 +591,154 @@ test("agent: pushState navigation re-runs detection (SPA support)", () => {
       "button appears after SPA navigation to a job page",
     );
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* 捕获成功反馈：给出指向确认页的可点击链接                              */
+/* ------------------------------------------------------------------ */
+
+test("agent: successful capture links to the workbench confirmation page", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    captureId: "cap 1",
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  await waitForPost(window);
+  const feedback = await waitForFeedback(window, "去确认页");
+  assert.ok(feedback, "capture feedback should be visible");
+  const link = feedback.querySelector("a");
+  assert.ok(link, "confirmation link should be rendered");
+  assert.equal(link.textContent, "去确认页");
+  assert.equal(
+    link.getAttribute("href"),
+    "http://127.0.0.1:8123/#/capture/cap%201",
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* v1.2 自动配对：从工作台获取 Token、手动兜底与 401 自动刷新             */
+/* ------------------------------------------------------------------ */
+
+const WORKBENCH_PAGE = `<!doctype html><html><head>
+<title>ResuAlign · 本地求职工作台</title></head><body></body></html>`;
+
+test("config: first-run modal auto-pairs token from the workbench origin", async () => {
+  const window = loadCollector(WORKBENCH_PAGE, {
+    server: "",
+    token: "",
+    url: "http://127.0.0.1:18123/#/settings",
+    settingsToken: "auto-tok",
+  });
+  const paired = await waitFor(
+    () =>
+      window.__GM.ra_token === "auto-tok" &&
+      window.__GM.ra_server === "http://127.0.0.1:18123",
+  );
+  assert.ok(paired, "token should be auto-paired and saved to GM storage");
+  const modal = window.document.querySelector("#resualign-collector-config");
+  assert.ok(modal, "config modal stays open for server confirmation");
+  assert.match(
+    String(modal.querySelector("#ra-selftest-result").textContent || ""),
+    /已自动配对/,
+  );
+  assert.equal(modal.querySelector("#ra-token").value, "auto-tok");
+  const settingsGets = window.__RA_REQUESTS.filter(
+    (req) =>
+      req.method === "GET" &&
+      req.url === "http://127.0.0.1:18123/api/settings",
+  );
+  assert.equal(settingsGets.length, 1);
+});
+
+test("config: manual token + save remains a fallback when auto pairing fails", async () => {
+  const window = loadCollector(PLAIN_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "",
+    settingsStatus: 401,
+  });
+  const failed = await waitFor(() => {
+    const status = window.document.querySelector("#ra-selftest-result");
+    return status && /未自动取到 Token/.test(String(status.textContent || ""));
+  });
+  assert.ok(failed, "auto-pair failure should be visible in the modal");
+  const modal = window.document.querySelector("#resualign-collector-config");
+  assert.ok(modal);
+  modal.querySelector("#ra-token").value = "manual-tok";
+  modal.querySelector("#ra-config-save").click();
+  assert.equal(window.__GM.ra_token, "manual-tok");
+  assert.equal(window.__GM.ra_server, "http://127.0.0.1:8123");
+  assert.equal(window.document.querySelector("#resualign-collector-config"), null);
+});
+
+test("config: 从工作台自动获取 Token button retries pairing on demand", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "old-tok",
+    settingsScript: [{ status: 500 }, { status: 200, token: "btn-tok" }],
+  });
+  window.document.querySelector("#ra-open-config").click();
+  const firstFailed = await waitFor(() => {
+    const status = window.document.querySelector("#ra-selftest-result");
+    return status && /未自动取到 Token/.test(String(status.textContent || ""));
+  });
+  assert.ok(firstFailed, "initial automatic attempt should report failure");
+  window.document.querySelector("#ra-config-autopair").click();
+  const retried = await waitFor(() => window.__GM.ra_token === "btn-tok");
+  assert.ok(retried, "auto-pair button should fetch and save a fresh token");
+  assert.equal(window.document.querySelector("#ra-token").value, "btn-tok");
+  assert.match(
+    String(
+      window.document.querySelector("#ra-selftest-result").textContent || "",
+    ),
+    /已自动配对/,
+  );
+});
+
+test("capture: a stale token auto re-pairs and retries once", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "stale-tok",
+    settingsToken: "fresh-tok",
+    captureStatuses: [401, 200],
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  const retried = await waitFor(
+    () =>
+      window.__RA_POSTS.length === 2 &&
+      window.__RA_POSTS[1].token === "fresh-tok",
+  );
+  assert.ok(retried, "capture should retry with the refreshed token");
+  assert.equal(window.__RA_POSTS[0].token, "stale-tok");
+  assert.equal(window.__RA_POSTS[1].token, "fresh-tok");
+  assert.equal(window.__GM.ra_token, "fresh-tok");
+  const settingsGets = window.__RA_REQUESTS.filter(
+    (req) =>
+      req.method === "GET" && /\/api\/settings$/.test(String(req.url || "")),
+  );
+  assert.equal(settingsGets.length, 1);
+  const feedback = await waitForFeedback(window, "去确认页");
+  assert.ok(
+    feedback && feedback.querySelector("a"),
+    "confirmation link should render after retry",
+  );
+});
+
+test("capture: failed automatic re-pair falls back to the manual config modal", async () => {
+  const window = loadCollector(JSONLD_PAGE, {
+    server: "http://127.0.0.1:8123",
+    token: "stale-tok",
+    settingsStatus: 500,
+    captureStatuses: [401],
+  });
+  window.document.querySelector("#ra-ingest-agent").click();
+  const modalShown = await waitFor(() =>
+    Boolean(window.document.querySelector("#resualign-collector-config")),
+  );
+  assert.ok(modalShown, "config modal should appear when auto re-pair fails");
+  assert.equal(window.__GM.ra_token, "");
+  assert.equal(
+    window.document.querySelector("#ra-token").value,
+    "",
+    "manual fallback starts empty when the old token was invalidated",
+  );
 });

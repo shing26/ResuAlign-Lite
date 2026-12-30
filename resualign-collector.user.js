@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ResuAlign Local Collector
 // @namespace    https://127.0.0.1:8000/
-// @version      0.3.1
-// @description  划词 / 实习僧 / 通用岗位页智能提取——一键摄入 ResuAlign（本地工作台）
+// @version      0.5.0
+// @description  自动配对 ResuAlign · 通用岗位页 / 划词提取并暂存后回确认页入库
 // @author       ResuAlign
 // @match        http://*/*
 // @match        https://*/*
@@ -15,11 +15,13 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-/* ResuAlign V4 客户端摄入器（ADR-0028）。
+/* ResuAlign V4 客户端捕获器（ADR-0028 / ADR-0072）。
  *
- * Specific 模式先适配实习僧（shixiseng.com）岗位详情页；Universal 模式
- * 监听 window.getSelection()，划词后通过右下角浮层把选区 JD 发给
- * POST /api/jobs/local-ingest。服务地址与 Token 存于 GM_setValue。
+ * 主入口：任意招聘/官网岗位页用通用页启发式与 JSON-LD 提取 JD，也支持
+ * window.getSelection() 划词浮层；提取结果 POST /api/capture 暂存，再给出
+ * 工作台确认页链接，确认后才创建岗位。服务地址与 Token 存于 GM_setValue；
+ * 首次配置自动从工作台 GET /api/settings 获取本地摄入 Token，无需手动复制。
+ * 既有 shixiseng 兼容逻辑保留，不新增站点专用选择器，不读登录态。
  */
 (function () {
   "use strict";
@@ -28,6 +30,8 @@
   const SERVER_KEY = "ra_server";
   const TOKEN_KEY = "ra_token";
   const MAX_JD_LENGTH = 100000;
+  const CAPTURE_PATH = "/api/capture";
+  const SETTINGS_PATH = "/api/settings";
 
   let configModal = null;
   let floatBox = null;
@@ -63,6 +67,96 @@
 
   function escapeAttr(value) {
     return escapeHtml(value).replace(/`/g, "&#96;");
+  }
+
+  function normalizeServer(value) {
+    const server = String(value || "").trim().replace(/\/+$/, "");
+    return /^https?:\/\//i.test(server) ? server : "";
+  }
+
+  function currentOrigin() {
+    const origin = window.location && window.location.origin;
+    return /^https?:\/\//i.test(String(origin || ""))
+      ? normalizeServer(origin)
+      : "";
+  }
+
+  function isWorkbenchPage() {
+    return (
+      /resualign/i.test(String(document.title || "")) && Boolean(currentOrigin())
+    );
+  }
+
+  function defaultServerForConfig() {
+    const saved = normalizeServer(loadConfig().server);
+    if (isWorkbenchPage()) return currentOrigin();
+    return saved || DEFAULT_SERVER;
+  }
+
+  function fetchLocalIngestToken(server) {
+    const base = normalizeServer(server);
+    if (!base) {
+      return Promise.resolve({ ok: false, error: "服务地址格式不正确" });
+    }
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: base + SETTINGS_PATH,
+        timeout: 8000,
+        onload: (response) => {
+          let body = {};
+          try {
+            body = JSON.parse(response.responseText || "{}");
+          } catch {
+            /* keep default body */
+          }
+          const token = String(body.local_ingest_token || "").trim();
+          if (response.status >= 200 && response.status < 300 && token) {
+            resolve({ ok: true, token });
+            return;
+          }
+          if (response.status === 401 || response.status === 403) {
+            resolve({
+              ok: false,
+              status: response.status,
+              error: "工作台未允许自动配对，请手动粘贴 Token",
+            });
+            return;
+          }
+          resolve({
+            ok: false,
+            status: response.status,
+            error: "未取到 Token（HTTP " + response.status + "）",
+          });
+        },
+        onerror: () => resolve({ ok: false, error: "请求没能到达本地服务" }),
+        ontimeout: () => resolve({ ok: false, error: "获取 Token 超时" }),
+      });
+    });
+  }
+
+  async function autoPair(server) {
+    return fetchLocalIngestToken(normalizeServer(server));
+  }
+
+  function capturePayload(payload, fallbackText) {
+    const source = payload || {};
+    const text =
+      fallbackText !== undefined
+        ? fallbackText
+        : source.jd_text || source._ld_description || "";
+    return {
+      title: String(source.title || document.title || "")
+        .trim()
+        .slice(0, 200),
+      url: String(
+        source.job_page_url || source.url || window.location.href || "",
+      ).trim(),
+      text: String(text || "")
+        .replace(/\u00a0/g, " ")
+        .trim()
+        .slice(0, MAX_JD_LENGTH),
+    };
   }
 
   function isShixiseng() {
@@ -317,7 +411,7 @@
   /* ---------------------------------------------------------------- */
   /* 通用岗位页 Agent（0.2.0）：纯 DOM 启发式 + JSON-LD，零 LLM 调用。  */
   /* 目标：把「用户划词」升级为「页面加载即识别，一键提取」。JD 的      */
-  /* LLM 结构化分类仍由后端 local-ingest 负责，浏览器端不重复智能。      */
+  /* LLM 结构化解析仍由后端捕获确认链路负责，浏览器端不重复智能。      */
   /* ---------------------------------------------------------------- */
 
   const JD_ANCHOR_RE =
@@ -647,12 +741,7 @@
         setFeedback("这块区域没抓到正文，换一个更大的区域再试", "error");
         return;
       }
-      const payload = { ...agentPayload() };
-      delete payload._ld_description;
-      delete payload._container_kind;
-      payload.site = "agent";
-      payload.jd_text = text.slice(0, MAX_JD_LENGTH);
-      ingest(payload);
+      stageCapture(capturePayload(agentPayload(), text));
     };
     document.addEventListener("mousemove", onMove, true);
     document.addEventListener("click", onClick, true);
@@ -781,7 +870,7 @@
     if (specific) {
       specific.addEventListener("click", () => {
         specific.disabled = true;
-        ingest(shixisengPayload()).finally(() => {
+        stageCapture(capturePayload(shixisengPayload())).finally(() => {
           specific.disabled = false;
         });
       });
@@ -790,7 +879,7 @@
     if (agent) {
       agent.addEventListener("click", async () => {
         agent.disabled = true;
-        agent.textContent = "提取中…";
+        agent.textContent = "捕获中…";
         try {
           let payload = agentPayloadCached;
           if (!payload) payload = detectAgentPage();
@@ -799,13 +888,11 @@
               findJdContainer() || document.body,
             );
             payload = agentPayload();
-            const clean = { ...payload };
-            delete clean._ld_description;
-            await ingest(clean);
+            await stageCapture(capturePayload(payload));
           }
         } finally {
           agent.disabled = false;
-          agent.textContent = "一键提取岗位";
+          agent.textContent = "一键捕获岗位";
         }
       });
     }
@@ -813,15 +900,12 @@
     if (universal) {
       universal.addEventListener("click", () => {
         universal.disabled = true;
-        ingest({
-          title: document.title,
-          company: "",
-          location: "",
-          salary_text: "",
-          job_page_url: location.href,
-          jd_text: selectedText.slice(0, MAX_JD_LENGTH),
-          site: "universal",
-        }).finally(() => {
+        stageCapture(
+          capturePayload(
+            { title: document.title, job_page_url: location.href },
+            selectedText,
+          ),
+        ).finally(() => {
           universal.disabled = false;
         });
       });
@@ -842,20 +926,17 @@
     if (page) {
       page.addEventListener("click", async () => {
         page.disabled = true;
-        page.textContent = "提取中…";
+        page.textContent = "捕获中…";
         try {
-          const payload = { ...agentPayload() };
-          delete payload._ld_description;
-          delete payload._container_kind;
-          payload.site = "agent";
-          payload.jd_text = containerText(document.body).slice(
-            0,
-            MAX_JD_LENGTH,
+          await stageCapture(
+            capturePayload(
+              agentPayload(),
+              containerText(document.body),
+            ),
           );
-          await ingest(payload);
         } finally {
           page.disabled = false;
-          page.textContent = "抓取整页正文";
+          page.textContent = "捕获整页正文";
         }
       });
     }
@@ -909,19 +990,19 @@
       ? '<button id="ra-ingest-specific" type="button" style="' +
         "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "摄入岗位</button>"
+        "捕获岗位</button>"
       : "";
     const agent = agentPayloadCached
       ? '<button id="ra-ingest-agent" type="button" style="' +
         "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "一键提取岗位</button>"
+        "一键捕获岗位</button>"
       : "";
     const universal = selectedText
       ? '<button id="ra-ingest-selection" type="button" style="' +
         "background:#0f766e;color:#fff;border:0;border-radius:6px;" +
         'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-        "摄入选区 JD</button>"
+        "捕获选区 JD</button>"
       : "";
     const settings =
       '<button id="ra-open-config" type="button" style="' +
@@ -937,11 +1018,11 @@
       '<button id="ra-ingest-page" type="button" style="' +
       "background:#2563eb;color:#fff;border:0;border-radius:6px;" +
       'padding:9px 12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16)">' +
-      "抓取整页正文</button>";
+      "捕获整页正文</button>";
     const notice =
       '<div style="background:#111827;color:#fff;font-size:12px;' +
       'padding:6px 10px;border-radius:6px;text-align:center">' +
-      "检测到招聘信息 · 可抓取</div>";
+      "检测到招聘信息 · 可捕获</div>";
     const dismiss =
       '<button id="ra-dismiss-float" type="button" title="本页不再提示" ' +
       'style="background:transparent;color:#64748b;border:0;cursor:pointer;' +
@@ -995,6 +1076,7 @@
   function showConfigModal(notice) {
     removeConfigModal();
     const config = loadConfig();
+    const initialServer = defaultServerForConfig();
     configModal = document.createElement("div");
     configModal.id = "resualign-collector-config";
     configModal.style.cssText =
@@ -1004,7 +1086,7 @@
     configModal.innerHTML =
       '<div style="background:#fff;color:#111;width:min(420px,92vw);' +
       'border-radius:8px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.25);box-sizing:border-box">' +
-      '<h2 style="margin:0 0 10px;font-size:16px">ResuAlign 摄入配置</h2>' +
+      '<h2 style="margin:0 0 10px;font-size:16px">ResuAlign 捕获配置</h2>' +
       (notice
         ? '<p style="color:#c0392b;margin:0 0 10px">' +
           escapeHtml(notice) +
@@ -1012,22 +1094,23 @@
         : "") +
       '<label style="display:block;margin:8px 0 4px">服务地址</label>' +
       '<input id="ra-server" value="' +
-      escapeAttr(config.server || DEFAULT_SERVER) +
+      escapeAttr(initialServer) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
       'placeholder="http://127.0.0.1:8000">' +
-      '<label style="display:block;margin:8px 0 4px">Local Ingest Token</label>' +
+      '<label style="display:block;margin:8px 0 4px">本地摄入 Token（可自动获取，也可手动粘贴兜底）</label>' +
       '<input id="ra-token" type="password" value="' +
       escapeAttr(config.token) +
       '" style="width:100%;padding:7px;box-sizing:border-box" ' +
-      'placeholder="系统设置页 → 本地摄入 Token → 复制">' +
+      'placeholder="点「从工作台自动获取 Token」即可配对">' +
       '<p style="margin:8px 0 0;color:#5f6f7d">默认服务地址 ' +
       escapeHtml(DEFAULT_SERVER) +
-      "；本地端口变更时直接改服务地址，无需改脚本。</p>" +
+      "；从工作台打开会自动用当前地址，端口变更时也可直接改服务地址。</p>" +
       '<p id="ra-selftest-result" style="margin:8px 0 0;color:#5f6f7d">' +
-      "先点「连接自检」确认服务可达，再保存——" +
-      "自检不通时摄入也会静默失败。</p>" +
-      '<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">' +
-      '<button id="ra-config-selftest" type="button" style="margin-right:auto;padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">连接自检</button>' +
+      "正在尝试从工作台自动获取 Token（无需手动复制）…</p>" +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<button id="ra-config-autopair" type="button" style="padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">从工作台自动获取 Token</button>' +
+      '<button id="ra-config-selftest" type="button" style="padding:6px 10px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:4px;cursor:pointer">连接自检</button>' +
+      '<span style="flex:1"></span>' +
       '<button id="ra-config-cancel" type="button" style="padding:6px 10px;border:1px solid #d5dde7;background:#fff;border-radius:4px;cursor:pointer">关闭</button>' +
       '<button id="ra-config-save" type="button" style="padding:6px 10px;background:#2563eb;color:#fff;border:0;border-radius:4px;cursor:pointer">保存</button>' +
       "</div></div>";
@@ -1035,50 +1118,108 @@
     ignoreSelection = true;
     const serverInput = configModal.querySelector("#ra-server");
     const tokenInput = configModal.querySelector("#ra-token");
-    serverInput.focus();
     const selfTestOut = configModal.querySelector("#ra-selftest-result");
+    const autoPairButton = configModal.querySelector("#ra-config-autopair");
+    serverInput.focus();
+    const setModalStatus = (text, color) => {
+      selfTestOut.style.color = color;
+      selfTestOut.textContent = text;
+    };
+    let autoPairAttempt = 0;
+    const tryAutoPair = async (announce) => {
+      const server = normalizeServer(
+        serverInput.value.trim() || defaultServerForConfig(),
+      );
+      if (!server) {
+        setModalStatus("服务地址需以 http:// 或 https:// 开头。", "#b91c1c");
+        return { ok: false, error: "invalid server" };
+      }
+      const attempt = ++autoPairAttempt;
+      autoPairButton.disabled = true;
+      setModalStatus("正在从工作台自动获取 Token…", "#5f6f7d");
+      const result = await autoPair(server);
+      autoPairButton.disabled = false;
+      if (
+        attempt !== autoPairAttempt ||
+        !configModal ||
+        !configModal.isConnected
+      ) {
+        return result;
+      }
+      if (result.ok) {
+        saveConfig(server, result.token);
+        serverInput.value = server;
+        tokenInput.value = result.token;
+        tokenInput.style.borderColor = "";
+        setModalStatus(
+          "已自动配对 ✓ 无需手动复制 Token；点「保存」即可开始捕获。",
+          "#15803d",
+        );
+      } else {
+        setModalStatus(
+          (announce ? "未能自动获取 Token：" : "未自动取到 Token：") +
+            result.error +
+            "。确认服务已启动/端口正确后可重试，或手动粘贴 Token 兜底。",
+          "#b45309",
+        );
+      }
+      return result;
+    };
+    autoPairButton.addEventListener("click", () => {
+      tryAutoPair(true);
+    });
     configModal
       .querySelector("#ra-config-selftest")
       .addEventListener("click", () => {
-        const server = (
-          serverInput.value.trim() || DEFAULT_SERVER
-        ).replace(/\/+$/, "");
-        selfTestOut.style.color = "#5f6f7d";
-        selfTestOut.textContent = "自检中…";
+        const server = normalizeServer(
+          serverInput.value.trim() || defaultServerForConfig(),
+        );
+        if (!server) {
+          setModalStatus("服务地址需以 http:// 或 https:// 开头。", "#b91c1c");
+          return;
+        }
+        setModalStatus("自检中…", "#5f6f7d");
         GM_xmlhttpRequest({
           method: "GET",
           url: server + "/health",
           timeout: 8000,
           onload: (response) => {
             if (response.status >= 200 && response.status < 300) {
-              selfTestOut.style.color = "#15803d";
-              selfTestOut.textContent = tokenInput.value.trim()
-                ? "服务可达 ✓ 保存后即可摄入。"
-                : "服务可达 ✓ 还差 Token：到系统设置页复制后填入。";
+              setModalStatus(
+                tokenInput.value.trim()
+                  ? "服务可达 ✓ 配置就绪，保存后即可捕获。"
+                  : "服务可达 ✓ 但还没有 Token：点「从工作台自动获取 Token」或手动粘贴。",
+                "#15803d",
+              );
             } else {
-              selfTestOut.style.color = "#b45309";
-              selfTestOut.textContent =
-                "服务返回 HTTP " + response.status + "，请核对服务地址与端口。";
+              setModalStatus(
+                "服务返回 HTTP " + response.status + "，请核对服务地址与端口。",
+                "#b45309",
+              );
             }
           },
           onerror: () => {
-            selfTestOut.style.color = "#b91c1c";
-            selfTestOut.textContent =
+            setModalStatus(
               "连不上服务。两种可能：①ResuAlign 未启动；②被浏览器「本地网络访问」" +
-              "或油猴 127.0.0.1 授权拦截（详见安装文档）。";
+                "或油猴 127.0.0.1 授权拦截（详见安装文档）。",
+              "#b91c1c",
+            );
           },
           ontimeout: () => {
-            selfTestOut.style.color = "#b91c1c";
-            selfTestOut.textContent = "自检超时：本地服务无响应。";
+            setModalStatus("自检超时：本地服务无响应。", "#b91c1c");
           },
         });
       });
     configModal.querySelector("#ra-config-save").addEventListener("click", () => {
-      const server = serverInput.value.trim();
+      const server = normalizeServer(serverInput.value);
       const token = tokenInput.value.trim();
       if (!server || !token) {
         serverInput.style.borderColor = !server ? "#dc2626" : "";
         tokenInput.style.borderColor = !token ? "#dc2626" : "";
+        setModalStatus(
+          "请填写有效服务地址与本地摄入 Token（可先点「从工作台自动获取 Token」）。",
+          "#b91c1c",
+        );
         return;
       }
       saveConfig(server, token);
@@ -1086,7 +1227,7 @@
       setTimeout(() => {
         ignoreSelection = false;
       }, 200);
-      setFeedback("配置已保存，可以开始摄入", "ok");
+      setFeedback("配置已保存，可以开始捕获", "ok");
     });
     configModal.querySelector("#ra-config-cancel").addEventListener("click", () => {
       removeConfigModal();
@@ -1094,27 +1235,34 @@
         ignoreSelection = false;
       }, 200);
     });
+    tryAutoPair(false);
   }
 
-  async function ingest(payload) {
-    const config = loadConfig();
-    if (!config.server || !config.token) {
-      showConfigModal("请先配置服务地址与 Token");
-      return;
+  function captureErrorText(body, response) {
+    const detail = body && body.detail ? body.detail : null;
+    if (typeof detail === "string") return detail;
+    if (detail && typeof detail === "object") {
+      const reason = detail.reason || detail.message;
+      if (reason) {
+        return reason + (detail.action ? "（" + detail.action + "）" : "");
+      }
     }
-    setFeedback("摄入中…", "info");
+    if (response && response.statusText) return response.statusText;
+    return "HTTP " + (response ? response.status : "?");
+  }
+
+  function postCapture(server, token, payload) {
     /* GM_xmlhttpRequest 而非页面级 fetch：油猴运行在任意外部招聘网站
      * 页面上，fetch 跨源带自定义 token 头会被浏览器 CORS 预检掐死
      * （服务端即便配置了 CORS 也依赖其正确性）；GM_xmlhttpRequest 由
      * 扩展进程发起，天然绕过同源策略。 */
-    const url = config.server.replace(/\/+$/, "") + "/api/jobs/local-ingest";
-    return await new Promise((resolve) => {
+    return new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: "POST",
-        url,
+        url: server + CAPTURE_PATH,
         headers: {
           "Content-Type": "application/json",
-          "X-ResuAlign-Token": config.token,
+          "X-ResuAlign-Token": token,
         },
         data: JSON.stringify(payload),
         timeout: 15000,
@@ -1126,57 +1274,123 @@
             /* keep default body */
           }
           if (response.status < 200 || response.status >= 300) {
-            if (response.status === 401) {
-              GM_setValue(TOKEN_KEY, "");
-              setFeedback(
-                "Token 无效或已重置：请在系统设置页重新复制",
-                "error",
-              );
-              showConfigModal("Token 无效或已重置，请粘贴新 Token");
-              resolve(false);
-              return;
-            }
-            const detail = body.detail || {};
-            const reason =
-              typeof detail === "string"
-                ? detail
-                : detail.reason ||
-                  detail.action ||
-                  response.statusText ||
-                  "HTTP " + response.status;
-            setFeedback("摄入失败：" + reason, "error");
-            resolve(false);
+            resolve({
+              ok: false,
+              status: response.status,
+              body,
+              response,
+              error: captureErrorText(body, response),
+            });
             return;
           }
-          const created = body.status === "created";
-          const link = body.job_id
-            ? '<a href="' +
-              escapeAttr(config.server) +
-              "/#/workspace/" +
-              encodeURIComponent(body.job_id) +
-              '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px">去工作台</a>'
-            : "";
-          setFeedback(
-            (created ? "已入库" : "已在岗位库") + link,
-            created ? "ok" : "info",
-          );
-          resolve(true);
+          const captureId = String(body.capture_id || "").trim();
+          if (!captureId) {
+            resolve({
+              ok: false,
+              status: response.status,
+              body,
+              response,
+              error: "本地服务未返回捕获编号",
+            });
+            return;
+          }
+          resolve({
+            ok: true,
+            status: response.status,
+            body,
+            response,
+            captureId,
+          });
         },
         onerror: () => {
-          setFeedback(
-            "摄入失败：请求没能到达本地服务。请先确认 ResuAlign 已启动、" +
-              "地址端口正确；若仍失败，是浏览器「本地网络访问」或油猴 " +
-              "127.0.0.1 授权把请求拦住了（点「设置 / 连接自检」排查）。",
-            "error",
-          );
-          resolve(false);
+          resolve({
+            ok: false,
+            status: 0,
+            error:
+              "请求没能到达本地服务。请先确认 ResuAlign 已启动、地址端口正确；" +
+              "若仍失败，是浏览器「本地网络访问」或油猴 127.0.0.1 授权把请求拦住了（点「设置 / 连接自检」排查）。",
+          });
         },
         ontimeout: () => {
-          setFeedback("摄入失败：本地服务响应超时", "error");
-          resolve(false);
+          resolve({ ok: false, status: 0, error: "本地服务响应超时" });
         },
       });
     });
+  }
+
+  async function stageCapture(payload) {
+    const config = loadConfig();
+    const server = normalizeServer(config.server);
+    if (!server) {
+      showConfigModal("请先确认服务地址，脚本会自动获取 Token");
+      return false;
+    }
+    if (!payload || !payload.text) {
+      setFeedback(
+        "没有可捕获的岗位正文：请先划选 JD，或点「抓取页面区域」",
+        "error",
+      );
+      return false;
+    }
+    let token = config.token;
+    let autoPaired = false;
+    if (!token) {
+      setFeedback("正在从工作台自动配对…", "info");
+      const pair = await autoPair(server);
+      if (!pair.ok) {
+        setFeedback("自动获取 Token 失败：" + pair.error, "error");
+        showConfigModal(
+          "未能自动获取 Token：" +
+            pair.error +
+            "；可重试或手动粘贴 Token 兜底",
+        );
+        return false;
+      }
+      token = pair.token;
+      saveConfig(server, token);
+      autoPaired = true;
+    }
+    setFeedback("正在暂存到确认页…", "info");
+    let result = await postCapture(server, token, payload);
+    if (!result.ok && result.status === 401 && !autoPaired) {
+      setFeedback("Token 已失效，正在自动重新配对…", "info");
+      const pair = await autoPair(server);
+      if (pair.ok) {
+        token = pair.token;
+        saveConfig(server, token);
+        result = await postCapture(server, token, payload);
+      } else {
+        GM_setValue(TOKEN_KEY, "");
+        setFeedback(
+          "Token 无效或已重置，自动重新配对失败：" + pair.error,
+          "error",
+        );
+        showConfigModal(
+          "Token 无效或已重置；可点「从工作台自动获取 Token」重试或手动粘贴",
+        );
+        return false;
+      }
+    }
+    if (!result.ok) {
+      if (result.status === 401) {
+        GM_setValue(TOKEN_KEY, "");
+        setFeedback("Token 无效或已重置：" + result.error, "error");
+        showConfigModal(
+          "Token 无效或已重置；可点「从工作台自动获取 Token」重试或手动粘贴",
+        );
+        return false;
+      }
+      setFeedback("捕获失败：" + result.error, "error");
+      return false;
+    }
+    const confirmUrl =
+      server + "/#/capture/" + encodeURIComponent(result.captureId);
+    const link =
+      '<a href="' +
+      escapeAttr(confirmUrl) +
+      '" target="_blank" rel="noopener" style="color:#2563eb;margin-left:6px;font-weight:600">去确认页</a>';
+    setFeedback("已暂存；核对字段后确认入库" + link, "ok");
+    return true;
   }
 
   function start() {

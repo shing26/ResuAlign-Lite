@@ -2,3 +2,4 @@
 src/resualign/static/fonts/LICENSE-Inter.txt text eol=lf
 src/resualign/static/fonts/LICENSE-JetBrainsMono.txt text eol=lf
 src/resualign/api/routers/jobs.py whitespace=cr-at-eol
+src/resualign/api/schemas.py whitespace=cr-at-eol

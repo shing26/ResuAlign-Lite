@@ -28,6 +28,7 @@ import {
   canonicalJobStatus,
   formatSalary,
   jobSourceUrl,
+  jobSourceBadge,
   jobStatusOptionsHtml,
   jobMatchSource,
   renderMarkdown,
@@ -764,6 +765,7 @@ function jobCardHtml(job) {
         </div>
         <div class="jh-job__tags">
           ${taglineHtml(tags)}
+          ${jobSourceBadge(job)}
           ${
             audience === "campus"
               ? '<span class="jh-tag jh-tag--accent">校招</span>'
@@ -1044,6 +1046,7 @@ function detailHtml(job) {
     </div>
 
     <div class="jh-detail__badges">
+      ${jobSourceBadge(job)}
       ${statusLine(job)}
       ${workStateBadge(job)}
       ${longOpenBadge(job)}
@@ -1097,7 +1100,70 @@ function detailHtml(job) {
     <section class="jh-detail__section">
       ${jdHtml(job)}
     </section>
+
+    ${captureSnapshotHtml(job)}
   </div>`;
+}
+
+function captureSnapshotHtml(job) {
+  const capture = job && job.capture && typeof job.capture === "object" ? job.capture : null;
+  if (!capture) return "";
+  const url = safeUrl(capture.url || jobSourceUrl(job));
+  const raw = String(capture.raw_text || "");
+  const confirmed =
+    capture.confirmed && typeof capture.confirmed === "object"
+      ? capture.confirmed
+      : {};
+  const scalarRows = [
+    ["岗位", confirmed.title],
+    ["公司", confirmed.company],
+    ["城市", confirmed.location],
+    ["薪资原文", confirmed.salary_text],
+    ["学历", confirmed.education],
+    ["届别", confirmed.graduation],
+  ].filter(([, value]) => String(value || "").trim());
+  const responsibilities = Array.isArray(confirmed.responsibilities)
+    ? confirmed.responsibilities
+    : [];
+  const requirements = Array.isArray(confirmed.requirements)
+    ? confirmed.requirements
+    : [];
+  const listBlock = (label, items) =>
+    items.length
+      ? `<div class="capture-snapshot__group"><b>${esc(label)}</b><ul>${items
+          .map((item) => `<li>${esc(String(item || ""))}</li>`)
+          .join("")}</ul></div>`
+      : "";
+  return `<section class="jh-detail__section capture-snapshot" data-capture-snapshot>
+    <h4>页面捕获快照</h4>
+    <p class="small muted">来源页面：${
+      url
+        ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(
+            url,
+          )}</a>`
+        : "未记录"
+    } · 捕获于 ${esc(displayWhen(capture.created_at))}</p>
+    ${
+      scalarRows.length
+        ? `<dl class="capture-snapshot__fields">${scalarRows
+            .map(
+              ([label, value]) =>
+                `<div><dt>${esc(label)}</dt><dd>${esc(String(value))}</dd></div>`,
+            )
+            .join("")}</dl>`
+        : ""
+    }
+    ${listBlock("确认职责", responsibilities)}
+    ${listBlock("确认要求", requirements)}
+    ${
+      raw
+        ? `<details class="jh-jd capture-snapshot__raw">
+      <summary><span>原始快照正文</span><span class="jh-jd__count">${raw.length} 字</span></summary>
+      <div class="jh-jd__body capture-snapshot__body">${esc(raw)}</div>
+    </details>`
+        : ""
+    }
+  </section>`;
 }
 
 function alignmentCtaHtml(job, canonical) {

@@ -44,7 +44,7 @@ LAYERS = [
             "prematch",
             "evaluator", "classifier", "rules", "rule_diagnose",
             "local_fallback", "extractor", "parser", "resume_optimize",
-            "batch", "config", "strategy",
+            "batch", "config", "strategy", "capture_analyzer",
         ),
     ),
     (
@@ -52,7 +52,7 @@ LAYERS = [
         (
             "store_base", "job_library/", "workspace", "settings_store",
             "llm_usage", "cache", "secret_box", "alignment_lifecycle", "jobs",
-            "vector_index",
+            "vector_index", "capture_store",
         ),
     ),
     ("可观测", ("observability",)),

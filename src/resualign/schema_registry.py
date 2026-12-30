@@ -152,6 +152,35 @@ class ResumeStrategy(BaseModel):
     degraded: bool = False
 
 
+class CaptureField(BaseModel):
+    """One parsed capture field with confidence and verbatim evidence."""
+
+    value: str = ""
+    confidence: float = 0.0
+    evidence: str = ""
+
+
+class CaptureSignalItem(BaseModel):
+    """One responsibility/requirement signal from the captured page."""
+
+    text: str = ""
+    confidence: float = 0.0
+    evidence: str = ""
+
+
+class CaptureParse(BaseModel):
+    """Structured capture-page extraction (RA-INTAKE-1)."""
+
+    title: CaptureField = Field(default_factory=CaptureField)
+    company: CaptureField = Field(default_factory=CaptureField)
+    location: CaptureField = Field(default_factory=CaptureField)
+    salary_text: CaptureField = Field(default_factory=CaptureField)
+    education: CaptureField = Field(default_factory=CaptureField)
+    graduation: CaptureField = Field(default_factory=CaptureField)
+    responsibilities: list[CaptureSignalItem] = Field(default_factory=list)
+    requirements: list[CaptureSignalItem] = Field(default_factory=list)
+
+
 # Aliases make the registry easy to consume both by domain name and by suffix.
 AnalysisModel = Analysis
 JDProfileModel = JDProfile
@@ -164,6 +193,8 @@ DirectionCompositionModel = DirectionComposition
 ProjectCoverageItemModel = ProjectCoverageItem
 ResumeStrategyModel = ResumeStrategy
 ResumeStrategySchema = ResumeStrategy
+CaptureParseModel = CaptureParse
+CaptureParseSchema = CaptureParse
 TailoredResumeModel = TailoredResume
 EvalScoreModel = EvalScore
 
