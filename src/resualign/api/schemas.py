@@ -47,6 +47,55 @@ class MasterResumeUpdateRequest(BaseModel):
 class MasterResumeRollbackRequest(BaseModel):
     version: int
 
+
+class ResumeDirectionCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+
+
+class ResumeDirectionUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+    archived: bool | None = None
+
+
+class ResumeDirectionOrderRequest(BaseModel):
+    direction_ids: list[str] = Field(default_factory=list, max_length=200)
+
+
+class VariantProjectSelection(BaseModel):
+    project_key: str = Field(min_length=1, max_length=80)
+    title: str = Field(default="", max_length=200)
+    section: str = Field(default="", max_length=120)
+
+
+class VariantProjectRule(BaseModel):
+    rule_id: str | None = Field(default=None, max_length=80)
+    text: str = Field(min_length=1, max_length=500)
+    project_key: str | None = Field(default=None, max_length=80)
+
+
+class ResumeVariantCreateRequest(BaseModel):
+    direction_id: str = Field(min_length=1, max_length=80)
+    source_resume_id: str = Field(default="", max_length=80)
+    name: str | None = Field(default=None, max_length=200)
+    selected_projects: list[VariantProjectSelection] | None = None
+    project_rules: list[VariantProjectRule] | None = None
+    sync_mode: str | None = Field(default=None, max_length=16)
+
+
+class ResumeVariantUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    direction_id: str | None = Field(default=None, max_length=80)
+    selected_projects: list[VariantProjectSelection] | None = None
+    project_rules: list[VariantProjectRule] | None = None
+    sync_mode: str | None = Field(default=None, max_length=16)
+
+
+class ResumeVariantRebindRequest(BaseModel):
+    source_resume_id: str = Field(default="", max_length=80)
+
+
 class OptimizeRequest(BaseModel):
     jd_text: str | None = Field(default=None, max_length=_JD_TEXT_MAX)
 

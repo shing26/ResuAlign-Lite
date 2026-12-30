@@ -61,6 +61,7 @@ from ..workspace import (
     ApplicationStore,
     JobLibraryStore,
     MasterResumeStore,
+    ResumeLibraryError,
     UserStore,
     UserStoreError,
 )
@@ -379,6 +380,26 @@ app = FastAPI(title="ResuAlign API", version="0.3.0", lifespan=lifespan)
 # Unified JSON error shapes for every failure path (issue #100). No route
 # gains a responses= declaration, so the frozen OpenAPI snapshot stays put.
 register_error_handlers(app)
+
+
+async def _resume_library_exception_handler(
+    request: Request, exc: ResumeLibraryError
+):
+    """Map domain errors raised inside stores/services to the library shape."""
+    from fastapi.responses import JSONResponse
+
+    rid = request_id_of(request)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": {"code": exc.code, "reason": exc.reason},
+            "request_id": rid,
+        },
+        headers={"X-Request-Id": rid},
+    )
+
+
+app.add_exception_handler(ResumeLibraryError, _resume_library_exception_handler)
 
 # CORS：油猴抓取脚本（resualign-collector.user.js）运行在任意外部招聘网站
 # 页面上，用浏览器 fetch 跨源 POST /api/jobs/local-ingest（自定义

@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 
 import {
-  RESUME_VERSION_LIBRARY,
   balanceTier,
   balanceTierHtml,
   blockedDiffsFromSession,
@@ -21,7 +20,6 @@ import {
   settingsGuardrailHtml,
   todayAppliedCount,
   todayAppliedHtml,
-  versionLibraryHtml,
 } from "../../src/resualign/static/app/graft.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -142,23 +140,10 @@ test("jobQuickCardHtml bundles title, match, long-open hint and detail action", 
 
 /* --- resume center --- */
 
-test("version library renders exactly four named cards with at most three rules", () => {
-  const body = bodyFrom(versionLibraryHtml([
-    { resume_id: "r1", title: "AI 应用开发版", current_version: 3, content: "- 规则一\n- 规则二\n- 规则三\n- 规则四" },
-  ]));
-  assert.equal(body.querySelectorAll("[data-graft-version]").length, 4);
-  assert.deepEqual(
-    RESUME_VERSION_LIBRARY.map((item) => item.name),
-    ["AI 应用开发版", "后端全栈版", "Agent·RAG 版", "Java 版"],
-  );
-  const first = body.querySelector('[data-graft-version="ai"]');
-  assert.equal(first.querySelectorAll("li").length, 3);
-  assert.match(first.textContent, /v3/);
-  assert.ok(first.querySelector('[data-action="open-resume-archive"]'));
-  assert.doesNotMatch(first.textContent, /项目规则|规则四/);
-  const java = body.querySelector('[data-graft-version="java"]');
-  assert.ok(java.classList.contains("is-skeleton"));
-  assert.equal(java.querySelectorAll(".graft-skeleton-line").length, 3);
+test("resume center uses the API-driven library instead of fixed cards", () => {
+  assert.doesNotMatch(read("graft.js"), /RESUME_VERSION_LIBRARY|versionLibraryHtml/);
+  assert.match(read("resume-center.js"), /loadResumeLibraryState\(\)/);
+  assert.match(read("resume-center.js"), /resumeLibrarySectionHtml\(/);
 });
 
 /* --- settings --- */
@@ -191,7 +176,7 @@ test("all five changed views consume the graft module", () => {
   assert.match(read("split-canvas.js"), /jdCoverageHtml\(session\)/);
   assert.match(read("split-canvas.js"), /blockedGateHtml\(session\)/);
   assert.match(read("split-canvas.js"), /deliveryGuardHtml\(job/);
-  assert.match(read("resume-center.js"), /versionLibraryHtml\(state\.resumes\)/);
+  assert.match(read("resume-center.js"), /resumeLibrarySectionHtml\(/);
   assert.match(read("job-hall.js"), /jobQuickCardHtml/);
   assert.match(read("job-hall.js"), /data-graft-track-toggle/);
   assert.match(read("job-hall.js"), /longOpenBadge\(job\)/);
@@ -267,16 +252,6 @@ test("jdCoverageRows marks evidence-less requirements as gap, not covered", () =
   }));
   assert.equal(body.querySelector('[data-state="gap"] .graft-coverage__mark').textContent, "△");
   assert.doesNotMatch(body.textContent, /✓ 1 项/);
-});
-
-test("version matching does not let key 'ai' match unrelated titles", () => {
-  const body = bodyFrom(versionLibraryHtml([
-    { resume_id: "r-main", title: "Main 后端", current_version: 2, content: "- 规则一" },
-  ]));
-  const ai = body.querySelector('[data-graft-version="ai"]');
-  assert.ok(ai.classList.contains("is-skeleton"));
-  assert.equal(ai.querySelector('[data-action="open-resume-archive"]'), null);
-  assert.equal(ai.querySelectorAll(".graft-skeleton-line").length, 3);
 });
 
 test("401 card distinguishes degraded load failure and local personal mode", () => {

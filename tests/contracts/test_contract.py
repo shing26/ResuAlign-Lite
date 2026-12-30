@@ -317,3 +317,57 @@ def test_settings_contract():
     r = client.get("/api/settings", headers=headers)
     assert r.status_code == 200
     assert isinstance(r.json(), dict)
+
+
+def test_resume_library_contract_surface_is_additive():
+    current = app.openapi()
+    golden = json.loads(OPENAPI_GOLDEN.read_text(encoding="utf-8"))
+    manifest = _manifest()
+    expected_paths = {
+        "/api/resume-directions": {"get", "post"},
+        "/api/resume-directions/order": {"put"},
+        "/api/resume-directions/{direction_id}": {"patch", "delete"},
+        "/api/resume-variants": {"get", "post"},
+        "/api/resume-variants/{variant_id}": {
+            "get",
+            "patch",
+            "delete",
+        },
+        "/api/resume-variants/{variant_id}/sync": {"post"},
+        "/api/resume-variants/{variant_id}/rebind-source": {"post"},
+        "/api/resume-variants/{variant_id}/detach-source": {"post"},
+        "/api/master-resumes/{resume_id}/projects": {"get"},
+    }
+    expected_schemas = {
+        "ResumeDirectionCreateRequest",
+        "ResumeDirectionUpdateRequest",
+        "ResumeDirectionOrderRequest",
+        "VariantProjectSelection",
+        "VariantProjectRule",
+        "ResumeVariantCreateRequest",
+        "ResumeVariantUpdateRequest",
+        "ResumeVariantRebindRequest",
+    }
+    for path, methods in expected_paths.items():
+        assert path in current["paths"], path
+        assert methods <= set(current["paths"][path]), path
+        assert path not in golden["paths"], (
+            f"v1 golden must stay immutable: {path}"
+        )
+    assert expected_schemas <= set(current["components"]["schemas"])
+    assert expected_schemas <= set(manifest["schemas"])
+    assert set(expected_paths) <= set(manifest["paths"])
+
+    master_get = current["paths"]["/api/master-resumes"]["get"]
+    query_names = {
+        param.get("name")
+        for param in master_get.get("parameters", [])
+        if param.get("in") == "query"
+    }
+    assert "include_variants" in query_names
+    create_variant = current["components"]["schemas"][
+        "ResumeVariantCreateRequest"
+    ]
+    assert {"direction_id", "source_resume_id"} <= set(
+        create_variant.get("properties", {})
+    )

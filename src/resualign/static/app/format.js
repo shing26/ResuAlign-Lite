@@ -1424,6 +1424,7 @@ export function diffList(session, jobId) {
 
 export function alignmentControls(session, resumes, jobId) {
   const alignment = (session && session.alignment) || {};
+  const resumeItems = Array.isArray(resumes) ? resumes : [];
   let preferredResumeId = "";
   try {
     preferredResumeId = String(
@@ -1432,17 +1433,27 @@ export function alignmentControls(session, resumes, jobId) {
   } catch {
     preferredResumeId = "";
   }
+  const pinnedResumeId =
+    (session && session.job && session.job.workbench_resume_id) || "";
   const selected =
+    resumeItems.find((resume) => resume.resume_id === pinnedResumeId)
+      ?.resume_id ||
     (session && session.resume && session.resume.selected_resume_id) ||
-    (resumes || []).find((resume) => resume.resume_id === preferredResumeId)
+    resumeItems.find((resume) => resume.resume_id === preferredResumeId)
       ?.resume_id ||
     "";
-  const optionsHtml = resumes
-    .map(
-      (resume) =>
-        `<option value="${esc(resume.resume_id)}" ${resume.resume_id === selected ? "selected" : ""}>${esc(resume.title)}（v${resume.current_version}）</option>`,
-    )
-    .join("");
+  const optionFor = (resume) =>
+    `<option value="${esc(resume.resume_id)}" ${resume.resume_id === selected ? "selected" : ""}>${esc(resume.title)}（v${resume.current_version}）</option>`;
+  const canonical = resumeItems.filter((resume) => resume.kind !== "variant");
+  const variants = resumeItems.filter((resume) => resume.kind === "variant");
+  const optionsHtml = [
+    canonical.length
+      ? `<optgroup label="主简历">${canonical.map(optionFor).join("")}</optgroup>`
+      : "",
+    variants.length
+      ? `<optgroup label="定向版本">${variants.map(optionFor).join("")}</optgroup>`
+      : "",
+  ].join("");
   const running = alignment.status === "running" || alignment.status === "queued";
   const failed = alignment.status === "failed";
   const noSafeRewrite =
@@ -1499,6 +1510,32 @@ export function alignmentControls(session, resumes, jobId) {
           </select>
         </label>
       </div>
+      ${(() => {
+        const selectedResume = resumeItems.find(
+          (resume) => resume.resume_id === selected,
+        );
+        if (selectedResume && selectedResume.kind === "variant") {
+          const variant = selectedResume.variant || {};
+          const stateLabel =
+            {
+              current: "已同步",
+              stale: "有更新",
+              needs_review: "待确认",
+              source_missing: "来源缺失",
+              error: "同步失败",
+            }[variant.sync_state] || "状态未知";
+          if (variant.sync_state === "stale") {
+            const sourceVersion = variant.source && variant.source.current_version != null
+              ? `v${esc(variant.source.current_version)}`
+              : "新版本";
+            return `<p class="small muted" data-workbench-variant-warning>定向版本${esc(stateLabel)}：来源已更新到 ${sourceVersion}，当前运行仍使用已保存的 v${esc(selectedResume.current_version ?? "—")}。<button class="btn btn-outline btn-sm" type="button" data-action="resume-library-variant-sync" data-id="${esc(selectedResume.resume_id)}">同步到最新</button></p>`;
+          }
+          if (variant.sync_state && variant.sync_state !== "current") {
+            return `<p class="small muted" data-workbench-variant-warning>定向版本${esc(stateLabel)}：${esc(variant.sync_error || "需要确认后才能同步")}。运行仍使用当前已保存版本。</p>`;
+          }
+        }
+        return "";
+      })()}
       <div class="align-form__row">
         <button class="btn btn-primary" type="${noSafeRewrite || noGap ? "button" : "submit"}" ${noSafeRewrite ? 'data-action="set-wb-tab-v3" data-wb-tab-v3="inspector"' : noGap ? "" : "data-align-run"} ${running || noGap ? "disabled" : ""}>${runLabel}</button>
         <button class="btn btn-outline btn-sm" type="button" data-action="cancel-align-job" ${running ? "" : "hidden"}>${alignment.status === "queued" ? "取消任务" : "停止等待"}</button>
@@ -1913,12 +1950,23 @@ export function batchPanelHtml(jobs, resumes) {
         `<label class="batch-job-option"><input type="checkbox" name="job_ids" value="${esc(job.job_id)}" data-batch-check> <span>${esc(job.title)} · ${esc(job.company || "")}</span></label>`,
     )
     .join("");
-  const resumeOptions = resumes
-    .map(
-      (resume) =>
-        `<option value="${esc(resume.resume_id)}">${esc(resume.title)}（v${resume.current_version}）</option>`,
-    )
-    .join("");
+  const resumeItems = Array.isArray(resumes) ? resumes : [];
+  const resumeOption = (resume) =>
+    `<option value="${esc(resume.resume_id)}">${esc(resume.title)}（v${resume.current_version}）</option>`;
+  const canonicalResumes = resumeItems.filter(
+    (resume) => resume.kind !== "variant",
+  );
+  const variantResumes = resumeItems.filter(
+    (resume) => resume.kind === "variant",
+  );
+  const resumeOptions = [
+    canonicalResumes.length
+      ? `<optgroup label="主简历">${canonicalResumes.map(resumeOption).join("")}</optgroup>`
+      : "",
+    variantResumes.length
+      ? `<optgroup label="定向版本">${variantResumes.map(resumeOption).join("")}</optgroup>`
+      : "",
+  ].join("");
   return `
     <form data-form="batch-align" data-batch-panel>
       <div class="panel-head">
@@ -1930,7 +1978,7 @@ export function batchPanelHtml(jobs, resumes) {
       </div>
       <div class="form-grid">
         <div class="field"><label>主简历</label><select name="master_resume_id" required>
-          <option value="">${resumes.length ? "选择简历..." : "先到简历中心创建主简历"}</option>${resumeOptions}</select></div>
+          <option value="">${resumeItems.length ? "选择简历..." : "先到简历中心创建主简历"}</option>${resumeOptions}</select></div>
         <div class="field"><label>对齐粒度</label><select name="granularity">
           <option value="fine">微调</option><option value="medium">重构</option><option value="coarse">重写</option>
         </select></div>
@@ -3897,7 +3945,12 @@ export function versionChangeStats(previous, version) {
  *  resumeId 用于回滚按钮的 data-id。
  *  RS-04：单版本时折叠成一行（之前一条 v1 也占 108px 且没有操作）；
  *  多版本在每行补「+N / −M 行」统计，摘要仍保留给逐行阅读。 */
-export function versionTimelineHtml(versions, currentVersion, resumeId = "") {
+export function versionTimelineHtml(
+  versions,
+  currentVersion,
+  resumeId = "",
+  readOnly = false,
+) {
   const list = Array.isArray(versions) ? versions : [];
   if (!list.length) {
     return `<div class="version-timeline" data-version-timeline><div class="muted small">暂无版本</div></div>`;
@@ -3932,7 +3985,7 @@ export function versionTimelineHtml(versions, currentVersion, resumeId = "") {
         ${current ? "" : `
         <div class="version-timeline__actions">
           <button type="button" class="btn btn-outline btn-sm" data-action="preview-version" data-version="${esc(version.version)}">预览</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="rollback-resume" data-id="${esc(resumeId)}" data-version="${esc(version.version)}">回滚</button>
+          ${readOnly ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-action="rollback-resume" data-id="${esc(resumeId)}" data-version="${esc(version.version)}">回滚</button>`}
         </div>`}
       </div>
     </div>`;

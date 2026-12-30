@@ -8,11 +8,23 @@ import json
 import secrets
 import sqlite3
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 from .store_base import UserStoreError, _SqliteStore
+
+
+class ResumeLibraryError(Exception):
+    """Tenant-scoped resume-library business error with a stable API code."""
+
+    def __init__(self, code: str, reason: str, status_code: int = 409) -> None:
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+        self.status_code = status_code
+
 
 TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60
 
@@ -59,6 +71,41 @@ CREATE TABLE IF NOT EXISTS resume_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_resume_versions_resume
     ON resume_versions(resume_id);
+CREATE TABLE IF NOT EXISTS resume_directions (
+    direction_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL,
+    archived_at REAL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_resume_directions_active_name
+    ON resume_directions(tenant_id, name COLLATE NOCASE)
+    WHERE archived_at IS NULL;
+CREATE TABLE IF NOT EXISTS resume_variants (
+    resume_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    direction_id TEXT NOT NULL,
+    source_resume_id TEXT,
+    selected_projects_json TEXT NOT NULL DEFAULT '[]',
+    project_rules_json TEXT NOT NULL DEFAULT '[]',
+    sync_mode TEXT NOT NULL DEFAULT 'auto',
+    source_version INTEGER,
+    source_sha256 TEXT,
+    last_synced_at REAL,
+    sync_state TEXT NOT NULL DEFAULT 'current',
+    sync_error TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    archived_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_resume_variants_active_direction
+    ON resume_variants(tenant_id, direction_id)
+    WHERE archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_resume_variants_source
+    ON resume_variants(tenant_id, source_resume_id);
 """
 
 _APPLICATION_SCHEMA = """
@@ -310,6 +357,36 @@ class MasterResumeStore(_SqliteStore):
             "ALTER TABLE master_resumes "
             "ADD COLUMN profile_model TEXT",
         ),
+        # 5（RA-RESUME-LIB-1）：只新增版本库表，不改写既有主简历/历史行。
+        (
+            5,
+            "CREATE TABLE IF NOT EXISTS resume_directions ("
+            "direction_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, "
+            "name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', "
+            "sort_order INTEGER NOT NULL, archived_at REAL, "
+            "created_at REAL NOT NULL, updated_at REAL NOT NULL); "
+            "CREATE TABLE IF NOT EXISTS resume_variants ("
+            "resume_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, "
+            "direction_id TEXT NOT NULL, source_resume_id TEXT, "
+            "selected_projects_json TEXT NOT NULL DEFAULT '[]', "
+            "project_rules_json TEXT NOT NULL DEFAULT '[]', "
+            "sync_mode TEXT NOT NULL DEFAULT 'auto', "
+            "source_version INTEGER, source_sha256 TEXT, "
+            "last_synced_at REAL, "
+            "sync_state TEXT NOT NULL DEFAULT 'current', sync_error TEXT, "
+            "created_at REAL NOT NULL, updated_at REAL NOT NULL, "
+            "archived_at REAL); "
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_resume_directions_active_name ON "
+            "resume_directions(tenant_id, name COLLATE NOCASE) "
+            "WHERE archived_at IS NULL; "
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_resume_variants_active_direction ON "
+            "resume_variants(tenant_id, direction_id) "
+            "WHERE archived_at IS NULL; "
+            "CREATE INDEX IF NOT EXISTS idx_resume_variants_source "
+            "ON resume_variants(tenant_id, source_resume_id)",
+        ),
     )
 
     def create_master_resume(
@@ -382,9 +459,35 @@ class MasterResumeStore(_SqliteStore):
                     ),
                     None,
                 )
+                variant_row = conn.execute(
+                    "SELECT rv.*, d.name AS direction_name, "
+                    "r.title AS variant_name, "
+                    "r.current_version AS variant_current_version, "
+                    "s.title AS source_title, "
+                    "s.current_version AS source_current_version "
+                    "FROM resume_variants rv "
+                    "JOIN master_resumes r "
+                    "ON r.resume_id = rv.resume_id "
+                    "AND r.tenant_id = rv.tenant_id "
+                    "LEFT JOIN resume_directions d "
+                    "ON d.direction_id = rv.direction_id "
+                    "AND d.tenant_id = rv.tenant_id "
+                    "LEFT JOIN master_resumes s "
+                    "ON s.resume_id = rv.source_resume_id "
+                    "AND s.tenant_id = rv.tenant_id "
+                    "WHERE rv.resume_id = ? AND rv.tenant_id = ?",
+                    (resume_id, tenant_id),
+                ).fetchone()
+                variant = (
+                    self._variant_projection(variant_row)
+                    if variant_row is not None
+                    else None
+                )
                 return {
                     "resume_id": row["resume_id"],
                     "title": row["title"],
+                    "kind": "variant" if variant else "master",
+                    "variant": variant,
                     "current_version": row["current_version"],
                     "content": current["content"] if current else "",
                     "created_at": row["created_at"],
@@ -404,7 +507,9 @@ class MasterResumeStore(_SqliteStore):
                     "versions": versions,
                 }
 
-    def list_master_resumes(self, tenant_id: str) -> list[dict[str, Any]]:
+    def list_master_resumes(
+        self, tenant_id: str, *, include_variants: bool = False
+    ) -> list[dict[str, Any]]:
         with self._lock:
             self._ensure_initialized()
             with self._connect() as conn:
@@ -417,8 +522,38 @@ class MasterResumeStore(_SqliteStore):
                     "WHERE tenant_id = ? ORDER BY updated_at DESC",
                     (tenant_id,),
                 ).fetchall()
+                variant_rows = conn.execute(
+                    "SELECT rv.*, d.name AS direction_name, "
+                    "r.title AS variant_name, "
+                    "r.current_version AS variant_current_version, "
+                    "s.title AS source_title, "
+                    "s.current_version AS source_current_version "
+                    "FROM resume_variants rv "
+                    "JOIN master_resumes r "
+                    "ON r.resume_id = rv.resume_id "
+                    "AND r.tenant_id = rv.tenant_id "
+                    "LEFT JOIN resume_directions d "
+                    "ON d.direction_id = rv.direction_id "
+                    "AND d.tenant_id = rv.tenant_id "
+                    "LEFT JOIN master_resumes s "
+                    "ON s.resume_id = rv.source_resume_id "
+                    "AND s.tenant_id = rv.tenant_id "
+                    "WHERE rv.tenant_id = ?",
+                    (tenant_id,),
+                ).fetchall()
+                variants = {
+                    variant_row["resume_id"]: self._variant_projection(
+                        variant_row
+                    )
+                    for variant_row in variant_rows
+                }
                 result = []
                 for row in rows:
+                    variant = variants.get(row["resume_id"])
+                    if variant is not None and (
+                        variant.get("archived") or not include_variants
+                    ):
+                        continue
                     version_row = conn.execute(
                         "SELECT content FROM resume_versions "
                         "WHERE resume_id = ? AND tenant_id = ? AND version = ?",
@@ -432,6 +567,8 @@ class MasterResumeStore(_SqliteStore):
                         {
                             "resume_id": row["resume_id"],
                             "title": row["title"],
+                            "kind": "variant" if variant else "master",
+                            "variant": variant,
                             "current_version": row["current_version"],
                             "content": (
                                 version_row["content"] if version_row else ""
@@ -464,6 +601,17 @@ class MasterResumeStore(_SqliteStore):
         with self._lock:
             self._ensure_initialized()
             with self._connect() as conn:
+                variant = conn.execute(
+                    "SELECT 1 FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (resume_id, tenant_id),
+                ).fetchone()
+                if variant is not None:
+                    raise ResumeLibraryError(
+                        "variant_content_read_only",
+                        "定向版本正文由来源主简历同步生成，不可直接编辑",
+                        status_code=409,
+                    )
                 row = conn.execute(
                     "SELECT current_version FROM master_resumes "
                     "WHERE resume_id = ? AND tenant_id = ?",
@@ -499,6 +647,20 @@ class MasterResumeStore(_SqliteStore):
                     "WHERE resume_id = ? AND tenant_id = ?",
                     (next_version, now, resume_id, tenant_id),
                 )
+                # Any canonical source version bump invalidates dependent
+                # variants; sync paths re-evaluate right after this.
+                conn.execute(
+                    "UPDATE resume_variants SET sync_state = 'stale', "
+                    "sync_error = ?, updated_at = ? "
+                    "WHERE tenant_id = ? AND source_resume_id = ? "
+                    "AND archived_at IS NULL AND sync_state = 'current'",
+                    (
+                        "来源主简历已有新版本，等待同步",
+                        now,
+                        tenant_id,
+                        resume_id,
+                    ),
+                )
         return self.get_master_resume(tenant_id, resume_id)
 
     def rollback_master_resume(
@@ -507,6 +669,17 @@ class MasterResumeStore(_SqliteStore):
         with self._lock:
             self._ensure_initialized()
             with self._connect() as conn:
+                variant = conn.execute(
+                    "SELECT 1 FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (resume_id, tenant_id),
+                ).fetchone()
+                if variant is not None:
+                    raise ResumeLibraryError(
+                        "variant_content_read_only",
+                        "定向版本正文由来源主简历同步生成，不可直接回滚",
+                        status_code=409,
+                    )
                 exists = conn.execute(
                     "SELECT 1 FROM resume_versions "
                     "WHERE resume_id = ? AND tenant_id = ? AND version = ?",
@@ -520,6 +693,18 @@ class MasterResumeStore(_SqliteStore):
                     "updated_at = ? "
                     "WHERE resume_id = ? AND tenant_id = ?",
                     (version, now, resume_id, tenant_id),
+                )
+                conn.execute(
+                    "UPDATE resume_variants SET sync_state = 'stale', "
+                    "sync_error = ?, updated_at = ? "
+                    "WHERE tenant_id = ? AND source_resume_id = ? "
+                    "AND archived_at IS NULL AND sync_state = 'current'",
+                    (
+                        "来源主简历已回滚，等待同步",
+                        now,
+                        tenant_id,
+                        resume_id,
+                    ),
                 )
         return self.get_master_resume(tenant_id, resume_id)
 
@@ -767,6 +952,814 @@ class MasterResumeStore(_SqliteStore):
                 "reason": "模型已切换，请重新诊断",
             }
         return {"status": "valid", "data": diagnosis, "model": diagnosis.get("model"), "reason": None}
+
+    @staticmethod
+    def _direction_name_key(name: str) -> str:
+        return unicodedata.normalize("NFKC", name).strip().casefold()
+
+    @staticmethod
+    def _direction_projection(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "direction_id": row["direction_id"],
+            "name": row["name"],
+            "description": row["description"],
+            "sort_order": row["sort_order"],
+            "archived": row["archived_at"] is not None,
+            "archived_at": row["archived_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _variant_projection(row: sqlite3.Row) -> dict[str, Any]:
+        def json_list(column: str) -> list[Any]:
+            try:
+                value = json.loads(row[column] or "[]")
+            except (TypeError, ValueError):
+                return []
+            return value if isinstance(value, list) else []
+
+        source_id = row["source_resume_id"]
+        source_present = bool(source_id and row["source_title"] is not None)
+        source = (
+            {
+                "resume_id": source_id,
+                "title": row["source_title"],
+                "current_version": row["source_current_version"],
+            }
+            if source_present
+            else None
+        )
+        sync_state = row["sync_state"]
+        sync_error = row["sync_error"]
+        if source_id and not source_present:
+            sync_state = "source_missing"
+            sync_error = "来源主简历已不存在"
+        return {
+            "variant_id": row["resume_id"],
+            "resume_id": row["resume_id"],
+            "name": row["variant_name"],
+            "direction_id": row["direction_id"],
+            "direction": {
+                "direction_id": row["direction_id"],
+                "name": row["direction_name"],
+            },
+            "source_resume_id": source_id if source_present else None,
+            "source": source,
+            "selected_projects": json_list("selected_projects_json"),
+            "project_rules": json_list("project_rules_json"),
+            "sync_mode": row["sync_mode"],
+            "source_version": row["source_version"],
+            "source_sha256": row["source_sha256"],
+            "last_synced_at": row["last_synced_at"],
+            "sync_state": sync_state,
+            "sync_error": sync_error,
+            "current_version": row["variant_current_version"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "archived": row["archived_at"] is not None,
+            "archived_at": row["archived_at"],
+        }
+
+    @staticmethod
+    def _validate_direction_name(name: str) -> tuple[str, str]:
+        cleaned = (name or "").strip()
+        if not cleaned:
+            raise UserStoreError("Direction name is required")
+        if len(cleaned) > 80:
+            raise UserStoreError("Direction name is too long")
+        return cleaned, MasterResumeStore._direction_name_key(cleaned)
+
+    @staticmethod
+    def _assert_direction_name_available(
+        conn: sqlite3.Connection,
+        tenant_id: str,
+        name: str,
+        *,
+        exclude_id: str | None = None,
+    ) -> None:
+        target = MasterResumeStore._direction_name_key(name)
+        rows = conn.execute(
+            "SELECT direction_id, name FROM resume_directions "
+            "WHERE tenant_id = ? AND archived_at IS NULL",
+            (tenant_id,),
+        ).fetchall()
+        for row in rows:
+            if row["direction_id"] == exclude_id:
+                continue
+            if MasterResumeStore._direction_name_key(row["name"]) == target:
+                raise ResumeLibraryError(
+                    "direction_name_conflict",
+                    "A direction with this name already exists",
+                )
+
+    def list_resume_directions(
+        self, tenant_id: str, *, include_archived: bool = False
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                where = "tenant_id = ?"
+                params: list[Any] = [tenant_id]
+                if not include_archived:
+                    where += " AND archived_at IS NULL"
+                rows = conn.execute(
+                    "SELECT * FROM resume_directions "
+                    f"WHERE {where} ORDER BY sort_order ASC, created_at ASC",
+                    params,
+                ).fetchall()
+                return [self._direction_projection(row) for row in rows]
+
+    def get_resume_direction(
+        self, tenant_id: str, direction_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM resume_directions "
+                    "WHERE direction_id = ? AND tenant_id = ?",
+                    (direction_id, tenant_id),
+                ).fetchone()
+                return self._direction_projection(row) if row else None
+
+    def create_resume_direction(
+        self, tenant_id: str, name: str, description: str = ""
+    ) -> dict[str, Any]:
+        cleaned, _ = self._validate_direction_name(name)
+        description = (description or "").strip()
+        if len(description) > 500:
+            raise UserStoreError("Direction description is too long")
+        direction_id = uuid.uuid4().hex
+        now = self._clock()
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                self._assert_direction_name_available(conn, tenant_id, cleaned)
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) AS current_max "
+                    "FROM resume_directions WHERE tenant_id = ?",
+                    (tenant_id,),
+                ).fetchone()
+                sort_order = int(row["current_max"]) + 1
+                conn.execute(
+                    "INSERT INTO resume_directions ("
+                    "direction_id, tenant_id, name, description, sort_order, "
+                    "archived_at, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+                    (
+                        direction_id,
+                        tenant_id,
+                        cleaned,
+                        description,
+                        sort_order,
+                        now,
+                        now,
+                    ),
+                )
+        created = self.get_resume_direction(tenant_id, direction_id)
+        assert created is not None
+        return created
+
+    def update_resume_direction(
+        self,
+        tenant_id: str,
+        direction_id: str,
+        changes: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                current = conn.execute(
+                    "SELECT * FROM resume_directions "
+                    "WHERE direction_id = ? AND tenant_id = ?",
+                    (direction_id, tenant_id),
+                ).fetchone()
+                if current is None:
+                    return None
+                name = current["name"]
+                description = current["description"]
+                archived_at = current["archived_at"]
+                sort_order = current["sort_order"]
+                if changes.get("name") is not None:
+                    name, _ = self._validate_direction_name(
+                        changes["name"]
+                    )
+                    self._assert_direction_name_available(
+                        conn,
+                        tenant_id,
+                        name,
+                        exclude_id=direction_id,
+                    )
+                if changes.get("description") is not None:
+                    description = str(changes["description"]).strip()
+                    if len(description) > 500:
+                        raise UserStoreError(
+                            "Direction description is too long"
+                        )
+                if changes.get("archived") is True:
+                    if archived_at is None:
+                        archived_at = self._clock()
+                elif changes.get("archived") is False:
+                    if archived_at is not None:
+                        self._assert_direction_name_available(
+                            conn,
+                            tenant_id,
+                            name,
+                            exclude_id=direction_id,
+                        )
+                        max_row = conn.execute(
+                            "SELECT COALESCE(MAX(sort_order), -1) "
+                            "AS current_max FROM resume_directions "
+                            "WHERE tenant_id = ? AND archived_at IS NULL",
+                            (tenant_id,),
+                        ).fetchone()
+                        sort_order = int(max_row["current_max"]) + 1
+                    archived_at = None
+                conn.execute(
+                    "UPDATE resume_directions SET name = ?, description = ?, "
+                    "sort_order = ?, archived_at = ?, updated_at = ? "
+                    "WHERE direction_id = ? AND tenant_id = ?",
+                    (
+                        name,
+                        description,
+                        sort_order,
+                        archived_at,
+                        self._clock(),
+                        direction_id,
+                        tenant_id,
+                    ),
+                )
+        return self.get_resume_direction(tenant_id, direction_id)
+
+    def reorder_resume_directions(
+        self, tenant_id: str, direction_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        requested = [str(item) for item in direction_ids]
+        if len(requested) != len(set(requested)):
+            raise ResumeLibraryError(
+                "invalid_direction_order",
+                "Direction order contains duplicates",
+                status_code=422,
+            )
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                active_rows = conn.execute(
+                    "SELECT direction_id FROM resume_directions "
+                    "WHERE tenant_id = ? AND archived_at IS NULL",
+                    (tenant_id,),
+                ).fetchall()
+                active_ids = {row["direction_id"] for row in active_rows}
+                if set(requested) != active_ids:
+                    raise ResumeLibraryError(
+                        "invalid_direction_order",
+                        "Direction order must include every active direction once",
+                        status_code=422,
+                    )
+                now = self._clock()
+                for index, direction_id in enumerate(requested):
+                    conn.execute(
+                        "UPDATE resume_directions SET sort_order = ?, "
+                        "updated_at = ? "
+                        "WHERE direction_id = ? AND tenant_id = ?",
+                        (index, now, direction_id, tenant_id),
+                    )
+        return self.list_resume_directions(tenant_id)
+
+    def list_resume_variants(
+        self, tenant_id: str, *, include_archived: bool = False
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                where = "rv.tenant_id = ?"
+                if not include_archived:
+                    where += " AND rv.archived_at IS NULL"
+                rows = conn.execute(
+                    "SELECT rv.*, d.name AS direction_name, "
+                    "r.title AS variant_name, "
+                    "r.current_version AS variant_current_version, "
+                    "s.title AS source_title, "
+                    "s.current_version AS source_current_version "
+                    "FROM resume_variants rv "
+                    "JOIN master_resumes r "
+                    "ON r.resume_id = rv.resume_id "
+                    "AND r.tenant_id = rv.tenant_id "
+                    "LEFT JOIN resume_directions d "
+                    "ON d.direction_id = rv.direction_id "
+                    "AND d.tenant_id = rv.tenant_id "
+                    "LEFT JOIN master_resumes s "
+                    "ON s.resume_id = rv.source_resume_id "
+                    "AND s.tenant_id = rv.tenant_id "
+                    f"WHERE {where} ORDER BY d.sort_order ASC, rv.updated_at DESC",
+                    (tenant_id,),
+                ).fetchall()
+                return [self._variant_projection(row) for row in rows]
+
+    def get_resume_variant(
+        self, tenant_id: str, variant_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT rv.*, d.name AS direction_name, "
+                    "r.title AS variant_name, "
+                    "r.current_version AS variant_current_version, "
+                    "s.title AS source_title, "
+                    "s.current_version AS source_current_version "
+                    "FROM resume_variants rv "
+                    "JOIN master_resumes r "
+                    "ON r.resume_id = rv.resume_id "
+                    "AND r.tenant_id = rv.tenant_id "
+                    "LEFT JOIN resume_directions d "
+                    "ON d.direction_id = rv.direction_id "
+                    "AND d.tenant_id = rv.tenant_id "
+                    "LEFT JOIN master_resumes s "
+                    "ON s.resume_id = rv.source_resume_id "
+                    "AND s.tenant_id = rv.tenant_id "
+                    "WHERE rv.resume_id = ? AND rv.tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                return self._variant_projection(row) if row else None
+
+    def create_resume_variant(
+        self,
+        tenant_id: str,
+        *,
+        direction_id: str,
+        source_resume_id: str,
+        title: str,
+        content: str,
+        selected_projects: list[Any],
+        project_rules: list[Any],
+        sync_mode: str,
+        source_version: int,
+        source_sha256: str,
+        sync_state: str = "current",
+        sync_error: str | None = None,
+    ) -> dict[str, Any]:
+        if sync_mode not in ("auto", "manual", "paused"):
+            raise ResumeLibraryError(
+                "invalid_sync_mode", "Unknown sync mode", status_code=422
+            )
+        if not content.strip():
+            raise UserStoreError("Variant content cannot be empty")
+        variant_id = uuid.uuid4().hex
+        version_id = uuid.uuid4().hex
+        now = self._clock()
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                direction = conn.execute(
+                    "SELECT * FROM resume_directions "
+                    "WHERE direction_id = ? AND tenant_id = ?",
+                    (direction_id, tenant_id),
+                ).fetchone()
+                if direction is None or direction["archived_at"] is not None:
+                    raise ResumeLibraryError(
+                        "direction_not_found",
+                        "Direction not found",
+                        status_code=404,
+                    )
+                source = conn.execute(
+                    "SELECT 1 FROM master_resumes "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (source_resume_id, tenant_id),
+                ).fetchone()
+                if source is None:
+                    raise ResumeLibraryError(
+                        "source_resume_not_found",
+                        "Source master resume not found",
+                        status_code=404,
+                    )
+                source_variant = conn.execute(
+                    "SELECT 1 FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (source_resume_id, tenant_id),
+                ).fetchone()
+                if source_variant is not None:
+                    raise ResumeLibraryError(
+                        "source_resume_required",
+                        "A variant must use a canonical master resume",
+                        status_code=422,
+                    )
+                active = conn.execute(
+                    "SELECT 1 FROM resume_variants "
+                    "WHERE tenant_id = ? AND direction_id = ? "
+                    "AND archived_at IS NULL",
+                    (tenant_id, direction_id),
+                ).fetchone()
+                if active is not None:
+                    raise ResumeLibraryError(
+                        "direction_has_active_variant",
+                        "This direction already has an active variant",
+                    )
+                conn.execute(
+                    "INSERT INTO master_resumes ("
+                    "resume_id, tenant_id, title, current_version, "
+                    "created_at, updated_at"
+                    ") VALUES (?, ?, ?, 1, ?, ?)",
+                    (variant_id, tenant_id, title, now, now),
+                )
+                conn.execute(
+                    "INSERT INTO resume_versions ("
+                    "version_id, resume_id, tenant_id, version, content, "
+                    "created_at"
+                    ") VALUES (?, ?, ?, 1, ?, ?)",
+                    (version_id, variant_id, tenant_id, content, now),
+                )
+                conn.execute(
+                    "INSERT INTO resume_variants ("
+                    "resume_id, tenant_id, direction_id, source_resume_id, "
+                    "selected_projects_json, project_rules_json, sync_mode, "
+                    "source_version, source_sha256, last_synced_at, "
+                    "sync_state, sync_error, created_at, updated_at, "
+                    "archived_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    (
+                        variant_id,
+                        tenant_id,
+                        direction_id,
+                        source_resume_id,
+                        json.dumps(selected_projects, ensure_ascii=False),
+                        json.dumps(project_rules, ensure_ascii=False),
+                        sync_mode,
+                        source_version,
+                        source_sha256,
+                        now,
+                        sync_state,
+                        sync_error,
+                        now,
+                        now,
+                    ),
+                )
+        created = self.get_resume_variant(tenant_id, variant_id)
+        assert created is not None
+        return created
+
+    def update_resume_variant_config(
+        self,
+        tenant_id: str,
+        variant_id: str,
+        changes: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                current = conn.execute(
+                    "SELECT * FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                if current is None:
+                    return None
+                if current["archived_at"] is not None:
+                    raise ResumeLibraryError(
+                        "variant_archived", "Variant is archived"
+                    )
+                name = changes.get("name")
+                direction_id = changes.get("direction_id")
+                if direction_id is not None and direction_id != current["direction_id"]:
+                    direction = conn.execute(
+                        "SELECT * FROM resume_directions "
+                        "WHERE direction_id = ? AND tenant_id = ?",
+                        (direction_id, tenant_id),
+                    ).fetchone()
+                    if direction is None or direction["archived_at"] is not None:
+                        raise ResumeLibraryError(
+                            "direction_not_found",
+                            "Direction not found",
+                            status_code=404,
+                        )
+                    conflict = conn.execute(
+                        "SELECT 1 FROM resume_variants "
+                        "WHERE tenant_id = ? AND direction_id = ? "
+                        "AND archived_at IS NULL AND resume_id != ?",
+                        (tenant_id, direction_id, variant_id),
+                    ).fetchone()
+                    if conflict is not None:
+                        raise ResumeLibraryError(
+                            "direction_has_active_variant",
+                            "This direction already has an active variant",
+                        )
+                sync_mode = changes.get("sync_mode")
+                if sync_mode is not None and sync_mode not in (
+                    "auto",
+                    "manual",
+                    "paused",
+                ):
+                    raise ResumeLibraryError(
+                        "invalid_sync_mode",
+                        "Unknown sync mode",
+                        status_code=422,
+                    )
+                sets: list[str] = []
+                values: list[Any] = []
+                renamed = name is not None
+                if name is not None:
+                    cleaned_name = str(name).strip()
+                    if not cleaned_name:
+                        raise UserStoreError("Variant name is required")
+                    conn.execute(
+                        "UPDATE master_resumes SET title = ?, updated_at = ? "
+                        "WHERE resume_id = ? AND tenant_id = ?",
+                        (cleaned_name[:200], self._clock(), variant_id, tenant_id),
+                    )
+                if direction_id is not None:
+                    sets.append("direction_id = ?")
+                    values.append(direction_id)
+                if changes.get("selected_projects") is not None:
+                    sets.append("selected_projects_json = ?")
+                    values.append(
+                        json.dumps(
+                            changes["selected_projects"], ensure_ascii=False
+                        )
+                    )
+                if changes.get("project_rules") is not None:
+                    sets.append("project_rules_json = ?")
+                    values.append(
+                        json.dumps(changes["project_rules"], ensure_ascii=False)
+                    )
+                if sync_mode is not None:
+                    sets.append("sync_mode = ?")
+                    values.append(sync_mode)
+                if sets or renamed:
+                    sets.append("updated_at = ?")
+                    values.append(self._clock())
+                    values.extend([variant_id, tenant_id])
+                    conn.execute(
+                        f"UPDATE resume_variants SET {', '.join(sets)} "
+                        "WHERE resume_id = ? AND tenant_id = ?",
+                        values,
+                    )
+        return self.get_resume_variant(tenant_id, variant_id)
+
+    def detach_resume_variant(
+        self, tenant_id: str, variant_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                current = conn.execute(
+                    "SELECT archived_at FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                if current is None:
+                    return None
+                if current["archived_at"] is not None:
+                    raise ResumeLibraryError(
+                        "variant_archived", "Variant is archived"
+                    )
+                conn.execute(
+                    "UPDATE resume_variants SET source_resume_id = NULL, "
+                    "source_version = NULL, source_sha256 = NULL, "
+                    "sync_state = 'source_missing', "
+                    "sync_error = ?, updated_at = ? "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (
+                        "已解除来源绑定；已保留最后同步内容与历史",
+                        self._clock(),
+                        variant_id,
+                        tenant_id,
+                    ),
+                )
+        return self.get_resume_variant(tenant_id, variant_id)
+
+    def rebind_resume_variant(
+        self,
+        tenant_id: str,
+        variant_id: str,
+        source_resume_id: str,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                variant = conn.execute(
+                    "SELECT archived_at FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                if variant is None:
+                    return None
+                if variant["archived_at"] is not None:
+                    raise ResumeLibraryError(
+                        "variant_archived", "Variant is archived"
+                    )
+                source = conn.execute(
+                    "SELECT 1 FROM master_resumes "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (source_resume_id, tenant_id),
+                ).fetchone()
+                if source is None:
+                    raise ResumeLibraryError(
+                        "source_resume_not_found",
+                        "Source master resume not found",
+                        status_code=404,
+                    )
+                source_variant = conn.execute(
+                    "SELECT 1 FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (source_resume_id, tenant_id),
+                ).fetchone()
+                if source_variant is not None:
+                    raise ResumeLibraryError(
+                        "source_resume_required",
+                        "A variant must use a canonical master resume",
+                        status_code=422,
+                    )
+                conn.execute(
+                    "UPDATE resume_variants SET source_resume_id = ?, "
+                    "source_version = NULL, source_sha256 = NULL, "
+                    "sync_state = 'needs_review', sync_error = ?, "
+                    "updated_at = ? "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (
+                        source_resume_id,
+                        "来源已更换，等待重新同步确认",
+                        self._clock(),
+                        variant_id,
+                        tenant_id,
+                    ),
+                )
+        return self.get_resume_variant(tenant_id, variant_id)
+
+    def archive_resume_variant(
+        self, tenant_id: str, variant_id: str
+    ) -> bool:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    "UPDATE resume_variants SET archived_at = ?, "
+                    "updated_at = ? "
+                    "WHERE resume_id = ? AND tenant_id = ? "
+                    "AND archived_at IS NULL",
+                    (
+                        self._clock(),
+                        self._clock(),
+                        variant_id,
+                        tenant_id,
+                    ),
+                )
+                return cursor.rowcount > 0
+
+    def list_variant_ids_for_source(
+        self,
+        tenant_id: str,
+        source_resume_id: str,
+        *,
+        include_archived: bool = False,
+    ) -> list[str]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                where = "tenant_id = ? AND source_resume_id = ?"
+                if not include_archived:
+                    where += " AND archived_at IS NULL"
+                rows = conn.execute(
+                    "SELECT resume_id FROM resume_variants "
+                    f"WHERE {where} ORDER BY created_at ASC",
+                    (tenant_id, source_resume_id),
+                ).fetchall()
+                return [row["resume_id"] for row in rows]
+
+    def set_variant_sync_state(
+        self,
+        tenant_id: str,
+        variant_id: str,
+        state: str,
+        error: str | None = None,
+    ) -> Optional[dict[str, Any]]:
+        if state not in (
+            "current",
+            "stale",
+            "needs_review",
+            "source_missing",
+            "error",
+        ):
+            raise ValueError(f"Invalid variant sync state: {state}")
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    "UPDATE resume_variants SET sync_state = ?, "
+                    "sync_error = ?, updated_at = ? "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (state, error, self._clock(), variant_id, tenant_id),
+                )
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_resume_variant(tenant_id, variant_id)
+
+    def apply_variant_sync(
+        self,
+        tenant_id: str,
+        variant_id: str,
+        *,
+        source_version: int,
+        source_sha256: str,
+        content: str,
+        state: str = "current",
+        error: str | None = None,
+    ) -> Optional[dict[str, Any]]:
+        if not content.strip():
+            raise UserStoreError("Variant content cannot be empty")
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                variant = conn.execute(
+                    "SELECT * FROM resume_variants "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                if variant is None:
+                    return None
+                if variant["archived_at"] is not None:
+                    raise ResumeLibraryError(
+                        "variant_archived", "Variant is archived"
+                    )
+                master = conn.execute(
+                    "SELECT current_version FROM master_resumes "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (variant_id, tenant_id),
+                ).fetchone()
+                current_content = ""
+                if master is not None:
+                    current = conn.execute(
+                        "SELECT content FROM resume_versions "
+                        "WHERE resume_id = ? AND tenant_id = ? AND version = ?",
+                        (variant_id, tenant_id, master["current_version"]),
+                    ).fetchone()
+                    current_content = current["content"] if current else ""
+                now = self._clock()
+                if content != current_content:
+                    max_row = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS max_version "
+                        "FROM resume_versions "
+                        "WHERE resume_id = ? AND tenant_id = ?",
+                        (variant_id, tenant_id),
+                    ).fetchone()
+                    next_version = int(max_row["max_version"]) + 1
+                    conn.execute(
+                        "INSERT INTO resume_versions ("
+                        "version_id, resume_id, tenant_id, version, content, "
+                        "created_at"
+                        ") VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            uuid.uuid4().hex,
+                            variant_id,
+                            tenant_id,
+                            next_version,
+                            content,
+                            now,
+                        ),
+                    )
+                    conn.execute(
+                        "UPDATE master_resumes SET current_version = ?, "
+                        "updated_at = ? "
+                        "WHERE resume_id = ? AND tenant_id = ?",
+                        (next_version, now, variant_id, tenant_id),
+                    )
+                conn.execute(
+                    "UPDATE resume_variants SET source_version = ?, "
+                    "source_sha256 = ?, last_synced_at = ?, "
+                    "sync_state = ?, sync_error = ?, updated_at = ? "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (
+                        source_version,
+                        source_sha256,
+                        now,
+                        state,
+                        error,
+                        now,
+                        variant_id,
+                        tenant_id,
+                    ),
+                )
+        return self.get_resume_variant(tenant_id, variant_id)
+
+    def get_master_resume_version(
+        self, tenant_id: str, resume_id: str, version: int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT version, content, created_at FROM resume_versions "
+                    "WHERE resume_id = ? AND tenant_id = ? AND version = ?",
+                    (resume_id, tenant_id, version),
+                ).fetchone()
+                if row is None:
+                    return None
+                return {
+                    "resume_id": resume_id,
+                    "version": row["version"],
+                    "content": row["content"],
+                    "created_at": row["created_at"],
+                }
 
     def delete_master_resume(
         self, tenant_id: str, resume_id: str

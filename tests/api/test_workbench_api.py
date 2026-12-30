@@ -550,6 +550,111 @@ def test_workbench_accept_missing_pinned_resume_returns_404():
     assert r.status_code == 404
 
 
+def test_workbench_accept_uses_pinned_variant_version_after_auto_sync():
+    job = _create_library_job()
+    source = _create_resume(content="Python developer. Redis.")
+    direction = client.post(
+        "/api/resume-directions",
+        json={"name": "Pinned Direction"},
+        headers=_auth_headers(),
+    ).json()
+    variant = client.post(
+        "/api/resume-variants",
+        json={
+            "direction_id": direction["direction_id"],
+            "source_resume_id": source["resume_id"],
+            "name": "Pinned Variant",
+            "selected_projects": [],
+            "sync_mode": "auto",
+        },
+        headers=_auth_headers(),
+    ).json()
+    assert variant["current_version"] == 1
+
+    with patch("resualign.api._run_job"), patch(
+        "resualign.api.build_config", return_value=_config()
+    ):
+        r = client.post(
+            f"/api/jobs/{job['job_id']}/workbench",
+            json={"master_resume_id": variant["resume_id"]},
+            headers=_auth_headers(),
+        )
+    assert r.status_code == 202
+    analysis_job_id = r.json()["job_id"]
+    pinned_job = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert pinned_job["workbench_resume_id"] == variant["resume_id"]
+    assert pinned_job["workbench_resume_version"] == 1
+
+    source_patch = client.patch(
+        f"/api/master-resumes/{source['resume_id']}",
+        json={"content": "Python developer. Redis. Extra."},
+        headers=_auth_headers(),
+    )
+    assert source_patch.status_code == 200
+    synced = client.get(
+        f"/api/resume-variants/{variant['resume_id']}",
+        headers=_auth_headers(),
+    ).json()
+    assert synced["current_version"] == 2
+    assert "Extra." in synced["content"]
+
+    with patch("resualign.api.build_config", return_value=_config()), patch(
+        "resualign.api.run", return_value=_finished_report()
+    ):
+        api_module._run_job(analysis_job_id)
+    accept = client.post(
+        f"/api/jobs/{job['job_id']}/workbench/accept",
+        json={"job_id": analysis_job_id, "accepted_indices": [0]},
+        headers=_auth_headers(),
+    )
+    assert accept.status_code == 200, accept.text
+    draft = accept.json()["draft"]
+    assert "Redis caching" in draft
+    assert "Extra." not in draft
+
+
+def test_legacy_unpinned_workbench_accept_pins_current_version():
+    job = _create_library_job()
+    resume = _create_resume(content="Python developer. Redis.")
+    with patch("resualign.api._run_job"), patch(
+        "resualign.api.build_config", return_value=_config()
+    ):
+        r = client.post(
+            f"/api/jobs/{job['job_id']}/workbench",
+            json={"master_resume_id": resume["resume_id"]},
+            headers=_auth_headers(),
+        )
+    analysis_job_id = r.json()["job_id"]
+    with patch("resualign.api.build_config", return_value=_config()), patch(
+        "resualign.api.run", return_value=_finished_report()
+    ):
+        api_module._run_job(analysis_job_id)
+    with api_module._jobs._connect() as conn:
+        conn.execute(
+            "UPDATE library_jobs SET workbench_resume_version = NULL "
+            "WHERE job_id = ?",
+            (job["job_id"],),
+        )
+    client.patch(
+        f"/api/master-resumes/{resume['resume_id']}",
+        json={"content": "Python developer. Redis. Extra."},
+        headers=_auth_headers(),
+    )
+    accept = client.post(
+        f"/api/jobs/{job['job_id']}/workbench/accept",
+        json={"job_id": analysis_job_id, "accepted_indices": [0]},
+        headers=_auth_headers(),
+    )
+    assert accept.status_code == 200, accept.text
+    assert "Extra." in accept.json()["draft"]
+    updated = client.get(
+        f"/api/jobs/{job['job_id']}", headers=_auth_headers()
+    ).json()
+    assert updated["workbench_resume_version"] == 2
+
+
 def test_workbench_rejects_invalid_granularity():
     job = _create_library_job()
     resume = _create_resume()

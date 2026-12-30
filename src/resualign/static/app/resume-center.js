@@ -25,7 +25,10 @@ import {
   versionTimelineHtml,
 } from "./format.js";
 import { icon } from "./icons.js";
-import { versionLibraryHtml } from "./graft.js";
+import {
+  loadResumeLibraryState,
+  resumeLibrarySectionHtml,
+} from "./resume-library.js";
 
 /* ------------------------------------------------------------------ */
 /* ATS 诊断快照提取                                                     */
@@ -79,6 +82,7 @@ function resumeAtsBadgeHtml(resume) {
 
 async function renderResumeListView(app) {
   state.resumes = await api("/api/master-resumes");
+  const library = await loadResumeLibraryState();
   const hasResumes = state.resumes.length > 0;
   let preferredResumeId = "";
   try {
@@ -160,6 +164,7 @@ async function renderResumeListView(app) {
           versions,
           selectedDetail.current_version,
           selectedDetail.resume_id,
+          selectedDetail.kind === "variant",
         )
       : `<p class="small muted" data-resume-timeline-empty>${selectedDetail ? "尚无版本历史；首次编辑保存后会出现在这里。" : "选择一份简历查看版本时间线。"}</p>`;
 
@@ -175,7 +180,12 @@ async function renderResumeListView(app) {
         <input type="file" id="resume-upload-input" accept=".pdf,.docx,.txt" hidden>
       </div>
     </div>
-    ${versionLibraryHtml(state.resumes)}
+    ${resumeLibrarySectionHtml(
+      library.directions,
+      library.variants,
+      state.resumes,
+      library.error,
+    )}
     <div class="resume-center-grid" data-resume-center-grid>
       <aside class="panel resume-side-panel resume-list-panel" id="resume-list">
         <div class="resume-side-panel__head">
@@ -267,6 +277,17 @@ async function renderResumeListView(app) {
 async function renderResumeDetailView(app, resumeId) {
   const resume = await api(`/api/master-resumes/${encodeURIComponent(resumeId)}`);
   const versions = resume.versions || [];
+  const isVariant = resume.kind === "variant";
+  const variantMeta = isVariant ? resume.variant || {} : null;
+  const variantSource = variantMeta && variantMeta.source ? variantMeta.source : null;
+  const variantStateLabel =
+    {
+      current: "已同步",
+      stale: "有更新",
+      needs_review: "待确认",
+      source_missing: "来源缺失",
+      error: "同步失败",
+    }[variantMeta && variantMeta.sync_state] || "定向版本";
   /* Sprint 4 T3: ATS 卡数据源 —— state.diagnosis 只在 job_id 与本简历最新诊断
    * 任务一致时才可信（防止跨简历串数据）。renderDiagnosisResult 完成后还会
    * 通过 [data-ats-health-mount] 实时刷新（见 events.js）。 */
@@ -299,10 +320,13 @@ async function renderResumeDetailView(app, resumeId) {
       <div class="resume-band">
         <div class="resume-band-main">
           <button class="btn btn-ghost btn-sm" data-action="back-resume-center">← 返回列表</button>
-          <h2>${esc(resume.title)}</h2>
-          <p>更新于 ${formatDate(resume.updated_at)} · 当前版本 v${resume.current_version} · 共 ${versions.length} 个版本</p>
+          <h2>${esc(resume.title)}${isVariant ? ` <span class="badge badge-gray" data-variant-badge>定向版本</span>` : ""}</h2>
+          <p>更新于 ${formatDate(resume.updated_at)} · 当前版本 v${resume.current_version} · 共 ${versions.length} 个版本${isVariant ? ` · ${esc(variantStateLabel)}` : ""}</p>
+          ${isVariant ? `<p class="small muted" data-variant-readonly-note>定向版本正文由来源主简历同步生成，不可直接编辑；如需修改正文，请编辑来源主简历。${variantSource ? ` 来源：${esc(variantSource.title)}（v${esc(variantSource.current_version ?? "—")}）` : " 当前未绑定来源主简历。"}</p>` : ""}
+          ${isVariant && variantMeta && variantMeta.sync_error ? `<p class="small muted" data-variant-sync-error>${esc(variantMeta.sync_error)}</p>` : ""}
         </div>
         <div class="resume-band-actions">
+          ${isVariant && variantMeta && variantMeta.source_resume_id ? `<button class="btn btn-outline btn-sm" type="button" data-action="resume-library-variant-sync" data-id="${esc(resume.resume_id)}">立即同步</button>` : ""}
           <span class="status-line" data-resume-band-status><span class="dot ${diagnosisStatus.status === "valid" ? "dot-success" : diagnosisStatus.status === "stale" ? "dot-warn" : "dot-muted"}" aria-hidden="true"></span><span data-resume-band-status-text>最近诊断：${diagnosisStatusText(diagnosisStatus, diagnosis)}</span></span>
           <button class="btn btn-primary btn-sm" data-action="diagnose-resume" data-id="${resume.resume_id}">${diagnoseLabel}</button>
           <!-- RS-02 按钮收敛：4 个平铺导出按钮收进「导出」下拉菜单。导出不花钱，
@@ -322,13 +346,13 @@ async function renderResumeDetailView(app, resumeId) {
                用 .board-more 而不是 .toolbar-more：≤640px 的旧规则会把
                .toolbar-more__menu 改成 left:0，菜单从右边界的按钮展开会撑出
                屏幕（实测 390 宽下右边缘 468px）。.board-more__menu 保持 right:0。 -->
-          <details class="board-more" data-resume-more>
+          ${isVariant ? "" : `<details class="board-more" data-resume-more>
             <summary class="board-more__trigger" aria-label="更多操作" title="更多操作">${icon("more-horizontal", 20)}</summary>
             <div class="board-more__menu">
               <button class="btn btn-ghost btn-sm" type="button" data-action="edit-resume" data-id="${resume.resume_id}">编辑简历</button>
               <button class="btn btn-danger btn-sm" type="button" data-action="delete-resume" data-id="${resume.resume_id}">删除简历</button>
             </div>
-          </details>
+          </details>`}
         </div>
       </div>
       <section class="panel diagnosis-panel diagnosis-banner" data-diagnosis-panel>
@@ -352,7 +376,7 @@ async function renderResumeDetailView(app, resumeId) {
         <div data-diagnosis-result hidden></div>
         <div class="form-error" data-diagnosis-error hidden></div>
       </section>
-      <details class="panel optimize-panel" data-optimize-panel>
+      ${isVariant ? "" : `<details class="panel optimize-panel" data-optimize-panel>
         <summary class="optimize-panel__head optimize-panel__row">
           <span class="optimize-panel__copy">
             <span class="optimize-panel__label">AI 优化（模块化润色项目经历）</span>
@@ -376,7 +400,7 @@ async function renderResumeDetailView(app, resumeId) {
           <div data-optimize-result hidden></div>
           <div class="form-error" data-optimize-error hidden></div>
         </div>
-      </details>
+      </details>`}
       <div class="resume-archive-grid resume-grid">
         <section class="panel resume-sheet" data-resume-sheet>
           <div class="resume-sheet-head">
@@ -388,8 +412,8 @@ async function renderResumeDetailView(app, resumeId) {
               <!-- 文档头只留「读/改」三件事：编辑（模态）、编辑源码（内联双态，
                    data-action 契约保留）、复制 MD。打印预览只在页头「导出」下拉菜单
                    里出现一次，不在文档头重复同一动作。 -->
-              <button class="btn btn-primary btn-sm" data-action="edit-resume" data-id="${resume.resume_id}">编辑</button>
-              <button class="btn btn-ghost btn-sm" data-action="toggle-resume-inline-edit" data-id="${resume.resume_id}">编辑源码</button>
+              ${isVariant ? '<span class="badge badge-gray" data-variant-readonly-badge>只读 · 由来源同步</span>' : `<button class="btn btn-primary btn-sm" data-action="edit-resume" data-id="${resume.resume_id}">编辑</button>
+              <button class="btn btn-ghost btn-sm" data-action="toggle-resume-inline-edit" data-id="${resume.resume_id}">编辑源码</button>`}
               <button class="btn btn-ghost btn-sm" data-action="copy-resume-md" data-id="${resume.resume_id}">复制 MD</button>
             </div>
           </div>
@@ -398,14 +422,14 @@ async function renderResumeDetailView(app, resumeId) {
             <button class="btn btn-ghost btn-sm" data-action="restore-current-preview">返回当前版本</button>
           </div>
           <div class="resume-doc" data-resume-sheet-doc>${renderMarkdown(resume.content)}</div>
-          <form class="resume-editor resume-inline-edit hidden" data-resume-inline-edit data-form="resume-edit">
+          ${isVariant ? "" : `<form class="resume-editor resume-inline-edit hidden" data-resume-inline-edit data-form="resume-edit">
             <input type="hidden" name="resume_id" value="${resume.resume_id}">
             <textarea name="content" rows="16" required aria-label="简历 Markdown 源码">${esc(resume.content)}</textarea>
             <div class="editor-actions">
               <button class="btn btn-ghost" type="button" data-action="cancel-resume-inline-edit">取消</button>
               <button class="btn btn-primary" type="submit">保存新版本</button>
             </div>
-          </form>
+          </form>`}
         </section>
         <aside class="resume-rail">
           <section class="rail-section" data-ats-health-card>
@@ -420,7 +444,7 @@ async function renderResumeDetailView(app, resumeId) {
             <div class="rail-section-head">
               <h3>版本时间线</h3>
             </div>
-            ${versionTimelineHtml(versions, resume.current_version, resume.resume_id)}
+            ${versionTimelineHtml(versions, resume.current_version, resume.resume_id, isVariant)}
           </section>
           <section class="rail-section" data-profile-card>
             <div class="rail-section-head">
@@ -436,7 +460,7 @@ async function renderResumeDetailView(app, resumeId) {
   await recoverDiagnosis(resume);
   /* AI 优化面板：恢复上次任务状态（结果/失败/进行中继续轮询）。 */
   state.optimizeResumeId = resumeId;
-  recoverOptimization(resume);
+  if (!isVariant) recoverOptimization(resume);
   /* 列表卡「去看诊断」：详情渲染完成后把诊断卡滚进视口并聚焦。
    * 只做定位，不自动发起诊断——诊断要花模型调用，必须由用户显式点页头主 CTA。 */
   if (pendingResumeFocus === "diagnosis") {
@@ -461,6 +485,10 @@ export function openResumeEditor(resumeId) {
   if (!resume) {
     api(`/api/master-resumes/${encodeURIComponent(resumeId)}`)
       .then((loaded) => {
+        if (loaded && loaded.kind === "variant") {
+          toast("定向版本正文由来源主简历同步，请编辑配置或来源。", "error");
+          return;
+        }
         openResumeEditorModal(loaded);
       })
       .catch(() => {

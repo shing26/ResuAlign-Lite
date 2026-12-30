@@ -1,6 +1,8 @@
 
 import hashlib
 import logging
+import re
+import uuid
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -8,6 +10,12 @@ from pydantic import BaseModel, Field
 from ...app.context import context
 from ...prompt_versions import RESUME_PROFILE as _RESUME_PROFILE_STAGE
 from ...prompt_versions import get_prompt_version
+from ...resume_optimize import (
+    _BOUNDARY_HEADING_LINE_RE,
+    _SECTION_HEADING_LINE_RE,
+    extract_project_modules,
+)
+from ...workspace import ResumeLibraryError
 
 logger = logging.getLogger(__name__)
 
@@ -194,3 +202,837 @@ def extract_resume_profile(user: dict[str, Any], resume_id: str) -> dict[str, An
 
         raise HTTPException(status_code=404, detail="Master resume not found")
     return {"profile": saved["profile"], "extracted_with": config.model}
+
+
+# ---------------------------------------------------------------------------
+# Resume library (RA-RESUME-LIB-1)
+# ---------------------------------------------------------------------------
+
+
+def _resume_sha256(content: str) -> str:
+    return hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+
+
+def _display_project_title(raw_title: str) -> str:
+    """Strip Markdown heading/bullet markers from a parsed entry title."""
+    cleaned = re.sub(r"^\s*#{1,6}\s*", "", raw_title or "")
+    cleaned = re.sub(r"^\s*[-*•▪●○◦·∙‣◦◆◇■□★☆※]\s*", "", cleaned)
+    return cleaned.strip()[:60]
+
+
+def _project_preview(original: str) -> str:
+    text = re.sub(r"(?m)^\s*#{1,6}\s*", "", original or "")
+    return re.sub(r"\s+", " ", text).strip()[:160]
+
+
+def _project_records(content: str) -> list[dict[str, Any]]:
+    """Return deterministic, content-addressed project entries.
+
+    Keys derive only from source text, never from an LLM. Changing a selected
+    entry changes its key, so sync fails closed (``needs_review``) instead of
+    silently selecting a similarly titled entry.
+    """
+    records: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for module in extract_project_modules(content):
+        section = str(module.get("module") or "")
+        index = int(module.get("index") or 0)
+        original = str(module.get("original") or "")
+        digest = hashlib.sha256(
+            f"{section}\0{original}".encode("utf-8")
+        ).hexdigest()[:16]
+        count = seen.get(digest, 0) + 1
+        seen[digest] = count
+        key = digest if count == 1 else f"{digest}-{count}"
+        title = (
+            _display_project_title(str(module.get("title") or ""))
+            or f"{section} 第{index + 1}条"
+        )
+        records.append(
+            {
+                "project_key": key,
+                "title": title,
+                "section": section,
+                "preview": _project_preview(original),
+                "original": original,
+            }
+        )
+    return records
+
+
+def inspect_resume_projects(content: str) -> dict[str, Any]:
+    """Deterministic project-list projection used by the library UI/API."""
+    records = _project_records(content)
+    projects = [
+        {
+            "project_key": item["project_key"],
+            "title": item["title"],
+            "section": item["section"],
+            "preview": item["preview"],
+        }
+        for item in records
+    ]
+    return {
+        "projects": projects,
+        "reason": None if projects else "projects_unparsed",
+    }
+
+
+def _normalize_project_selection(
+    selected_projects: list[Any] | None,
+) -> list[dict[str, str]]:
+    if selected_projects is None:
+        return []
+    if len(selected_projects) > 3:
+        raise ResumeLibraryError(
+            "invalid_project_selection",
+            "At most three projects may be selected",
+            status_code=422,
+        )
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in selected_projects:
+        if isinstance(raw, str):
+            key, title, section = raw.strip(), "", ""
+        elif isinstance(raw, dict):
+            key = str(raw.get("project_key") or raw.get("key") or "").strip()
+            title = str(raw.get("title") or "")
+            section = str(raw.get("section") or "")
+        else:
+            key, title, section = "", "", ""
+        if not key or len(key) > 80 or key in seen:
+            raise ResumeLibraryError(
+                "invalid_project_selection",
+                "Each selected project needs a unique project_key",
+                status_code=422,
+            )
+        seen.add(key)
+        result.append(
+            {
+                "project_key": key,
+                "title": title,
+                "section": section,
+            }
+        )
+    return result
+
+
+def _normalize_project_rules(
+    project_rules: list[Any] | None,
+) -> list[dict[str, str]]:
+    if project_rules is None:
+        return []
+    if len(project_rules) > 3:
+        raise ResumeLibraryError(
+            "invalid_rules",
+            "At most three project rules may be saved",
+            status_code=422,
+        )
+    result: list[dict[str, str]] = []
+    for raw in project_rules:
+        if isinstance(raw, str):
+            text = raw
+            project_key = ""
+            rule_id = ""
+        elif isinstance(raw, dict):
+            text = str(raw.get("text") or "")
+            project_key = str(raw.get("project_key") or "").strip()
+            rule_id = str(raw.get("rule_id") or "").strip()
+        else:
+            text, project_key, rule_id = "", "", ""
+        cleaned = text.strip()
+        if not cleaned or len(cleaned) > 500:
+            raise ResumeLibraryError(
+                "invalid_rules",
+                "Each project rule must contain 1–500 characters",
+                status_code=422,
+            )
+        result.append(
+            {
+                "rule_id": rule_id[:80] or uuid.uuid4().hex[:12],
+                "text": cleaned,
+                "project_key": project_key[:80],
+            }
+        )
+    return result
+
+
+def _validate_sync_mode(value: Any) -> str:
+    mode = str(value or "auto")
+    if mode not in ("auto", "manual", "paused"):
+        raise ResumeLibraryError(
+            "invalid_sync_mode",
+            "sync_mode must be auto, manual, or paused",
+            status_code=422,
+        )
+    return mode
+
+
+def _section_blocks(
+    lines: list[str],
+) -> list[dict[str, Any]]:
+    """Return section ranges using the same boundary rules as the parser."""
+    starts: list[int] = []
+    for index, raw in enumerate(lines):
+        heading = raw.strip().lstrip("#").strip()
+        if _SECTION_HEADING_LINE_RE.match(
+            heading
+        ) or _BOUNDARY_HEADING_LINE_RE.match(heading):
+            starts.append(index)
+    starts.append(len(lines))
+    blocks: list[dict[str, Any]] = []
+    for position in range(len(starts) - 1):
+        start = starts[position]
+        heading = lines[start].strip().lstrip("#").strip()
+        blocks.append(
+            {
+                "heading": heading,
+                "start": start,
+                "end": starts[position + 1],
+            }
+        )
+    return blocks
+
+
+def _locate_entry_spans(
+    body_lines: list[str],
+    entries: list[dict[str, Any]],
+) -> list[tuple[int, int] | None]:
+    """Locate each parsed entry verbatim inside the section body lines."""
+    plain = [line.rstrip("\r\n") for line in body_lines]
+    cursor = 0
+    spans: list[tuple[int, int] | None] = []
+    for entry in entries:
+        targets = [
+            line.strip()
+            for line in str(entry.get("original") or "").split("\n")
+            if line.strip()
+        ]
+        if not targets:
+            spans.append(None)
+            continue
+        index = cursor
+        while index < len(plain) and plain[index].strip() != targets[0]:
+            index += 1
+        if index >= len(plain):
+            spans.append(None)
+            continue
+        first = index
+        last = index
+        index += 1
+        matched = True
+        for target in targets[1:]:
+            while index < len(plain) and plain[index].strip() != target:
+                index += 1
+            if index >= len(plain):
+                matched = False
+                break
+            last = index
+            index += 1
+        if not matched:
+            spans.append(None)
+            continue
+        spans.append((first, last + 1))
+        cursor = last + 1
+    return spans
+
+
+def _render_project_selection(
+    content: str,
+    selection: list[dict[str, str]],
+) -> tuple[str | None, list[str], str | None]:
+    """Render selected projects by moving exact source entries only.
+
+    Non-project sections are inherited verbatim. A module section is rewritten
+    only when at least one of its entries is selected: chosen entries are
+    emitted in ``selection`` order (their source text is kept intact) and the
+    remaining entries of that section are dropped. Sections with no selected
+    entry stay untouched so unrelated experience sections are never silently
+    deleted. Empty selection inherits the whole source verbatim.
+    """
+    records = _project_records(content)
+    if not records:
+        if selection:
+            return None, [
+                item["project_key"] for item in selection
+            ], "projects_unparsed"
+        return content, [], "projects_unparsed"
+    if not selection:
+        return content, [], None
+    by_key = {item["project_key"]: item for item in records}
+    missing = [
+        item["project_key"]
+        for item in selection
+        if item["project_key"] not in by_key
+    ]
+    if missing:
+        return None, missing, None
+
+    lines = content.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in content else "\n"
+    selection_keys = [item["project_key"] for item in selection]
+    blocks = _section_blocks(lines)
+    output: list[str] = []
+    cursor = 0
+    module_cursor = 0
+    for block in blocks:
+        start = block["start"]
+        end = block["end"]
+        output.extend(lines[cursor:start])
+        cursor = end
+        heading = block["heading"]
+        section_modules: list[dict[str, Any]] = []
+        if _SECTION_HEADING_LINE_RE.match(heading):
+            while (
+                module_cursor < len(records)
+                and records[module_cursor]["section"] == heading
+            ):
+                section_modules.append(records[module_cursor])
+                module_cursor += 1
+        if not section_modules:
+            output.extend(lines[start:end])
+            continue
+        section_keys = {item["project_key"] for item in section_modules}
+        chosen = [
+            item for item in selection if item["project_key"] in section_keys
+        ]
+        if not chosen:
+            output.extend(lines[start:end])
+            continue
+        spans = _locate_entry_spans(
+            lines[start + 1 : end], section_modules
+        )
+        if any(span is None for span in spans):
+            output.extend(lines[start:end])
+            continue
+        located = [span for span in spans if span is not None]
+        prefix = "".join(lines[start + 1 : start + 1 + located[0][0]])
+        suffix = "".join(lines[start + 1 + located[-1][1] : end])
+        pieces: dict[str, str] = {}
+        for module, span in zip(section_modules, spans):
+            if span is None:
+                continue
+            piece = "".join(
+                lines[start + 1 + span[0] : start + 1 + span[1]]
+            )
+            if not piece.endswith(("\n", "\r")):
+                piece += newline
+            pieces[module["project_key"]] = piece
+        ordered = [
+            pieces[key] for key in selection_keys if key in pieces
+        ]
+        body = ""
+        for piece in ordered:
+            if body:
+                body += newline
+            body += piece
+        output.append(lines[start])
+        output.append(prefix)
+        output.append(body)
+        output.append(suffix)
+    output.extend(lines[cursor:])
+    return "".join(output), [], None
+
+
+def _direction_or_error(
+    tenant_id: str, direction_id: str
+) -> dict[str, Any]:
+    direction = context._resumes.get_resume_direction(
+        tenant_id, direction_id
+    )
+    if direction is None or direction.get("archived"):
+        raise ResumeLibraryError(
+            "direction_not_found",
+            "Direction not found",
+            status_code=404,
+        )
+    return direction
+
+
+def _canonical_source_or_error(
+    tenant_id: str, source_resume_id: str
+) -> dict[str, Any]:
+    source = context._resumes.get_master_resume(
+        tenant_id, source_resume_id
+    )
+    if source is None:
+        raise ResumeLibraryError(
+            "source_resume_not_found",
+            "Source master resume not found",
+            status_code=404,
+        )
+    if source.get("kind") == "variant":
+        raise ResumeLibraryError(
+            "source_resume_required",
+            "A variant must use a canonical master resume",
+            status_code=422,
+        )
+    return source
+
+
+def list_resume_directions(
+    tenant_id: str, *, include_archived: bool = False
+) -> dict[str, Any]:
+    return {
+        "directions": context._resumes.list_resume_directions(
+            tenant_id, include_archived=include_archived
+        )
+    }
+
+
+def create_resume_direction(
+    tenant_id: str, name: str, description: str = ""
+) -> dict[str, Any]:
+    return context._resumes.create_resume_direction(
+        tenant_id, name, description
+    )
+
+
+def update_resume_direction(
+    tenant_id: str, direction_id: str, changes: dict[str, Any]
+) -> dict[str, Any]:
+    updated = context._resumes.update_resume_direction(
+        tenant_id, direction_id, changes
+    )
+    if updated is None:
+        raise ResumeLibraryError(
+            "direction_not_found",
+            "Direction not found",
+            status_code=404,
+        )
+    return updated
+
+
+def reorder_resume_directions(
+    tenant_id: str, direction_ids: list[str]
+) -> dict[str, Any]:
+    return {
+        "directions": context._resumes.reorder_resume_directions(
+            tenant_id, direction_ids
+        )
+    }
+
+
+def list_resume_variants(
+    tenant_id: str, *, include_archived: bool = False
+) -> dict[str, Any]:
+    return {
+        "variants": context._resumes.list_resume_variants(
+            tenant_id, include_archived=include_archived
+        )
+    }
+
+
+def get_resume_variant_detail(
+    tenant_id: str, variant_id: str
+) -> dict[str, Any]:
+    variant = context._resumes.get_resume_variant(tenant_id, variant_id)
+    if variant is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    source_id = variant.get("source_resume_id")
+    source = (
+        context._resumes.get_master_resume(tenant_id, source_id)
+        if source_id
+        else None
+    )
+    inspection = inspect_resume_projects(
+        (source or {}).get("content") or ""
+    )
+    carrier = context._resumes.get_master_resume(
+        tenant_id, variant_id
+    )
+    rendered_content = (carrier or {}).get("content") or ""
+    variant = dict(variant)
+    variant["content"] = rendered_content
+    variant["content_preview"] = re.sub(
+        r"\s+", " ", rendered_content
+    ).strip()[:240]
+    variant["available_projects"] = inspection["projects"]
+    variant["warning"] = (
+        None
+        if source is not None
+        else "source_missing"
+    ) or inspection["reason"]
+    return variant
+
+
+def create_resume_variant(
+    tenant_id: str,
+    *,
+    direction_id: str,
+    source_resume_id: str,
+    name: str | None,
+    selected_projects: list[Any] | None,
+    project_rules: list[Any] | None,
+    sync_mode: str | None,
+) -> dict[str, Any]:
+    if not str(source_resume_id or "").strip():
+        raise ResumeLibraryError(
+            "source_resume_required",
+            "A canonical source master resume is required",
+            status_code=422,
+        )
+    direction = _direction_or_error(tenant_id, direction_id)
+    source = _canonical_source_or_error(tenant_id, source_resume_id)
+    selection = _normalize_project_selection(selected_projects)
+    rules = _normalize_project_rules(project_rules)
+    mode = _validate_sync_mode(sync_mode)
+    source_content = source.get("content") or ""
+    if not source_content.strip():
+        raise ResumeLibraryError(
+            "source_resume_required",
+            "Source master resume content is empty",
+            status_code=422,
+        )
+    records = {
+        item["project_key"]: item
+        for item in _project_records(source_content)
+    }
+    if selection:
+        missing = [
+            item["project_key"]
+            for item in selection
+            if item["project_key"] not in records
+        ]
+        if missing:
+            raise ResumeLibraryError(
+                "project_key_unresolved",
+                "One or more selected project keys are not present in the source",
+                status_code=422,
+            )
+        selection = [
+            {
+                "project_key": item["project_key"],
+                "title": records[item["project_key"]]["title"],
+                "section": records[item["project_key"]]["section"],
+            }
+            for item in selection
+        ]
+    rendered, _, warning = _render_project_selection(
+        source_content, selection
+    )
+    if rendered is None:
+        raise ResumeLibraryError(
+            "project_key_unresolved",
+            "One or more selected project keys are not present in the source",
+            status_code=422,
+        )
+    variant_name = (
+        str(name or "").strip() or direction["name"]
+    )[:200]
+    if not variant_name:
+        raise ResumeLibraryError(
+            "source_resume_required",
+            "Variant name is required",
+            status_code=422,
+        )
+    created = context._resumes.create_resume_variant(
+        tenant_id,
+        direction_id=direction_id,
+        source_resume_id=source_resume_id,
+        title=variant_name,
+        content=rendered,
+        selected_projects=selection,
+        project_rules=rules,
+        sync_mode=mode,
+        source_version=source["current_version"],
+        source_sha256=_resume_sha256(source_content),
+        sync_state="current",
+        sync_error=None,
+    )
+    created = dict(created)
+    created["available_projects"] = inspect_resume_projects(
+        source_content
+    )["projects"]
+    created["warning"] = warning
+    return created
+
+
+def update_resume_variant_config(
+    tenant_id: str,
+    variant_id: str,
+    changes: dict[str, Any],
+    *,
+    sync_after: bool = True,
+) -> dict[str, Any]:
+    variant = context._resumes.get_resume_variant(tenant_id, variant_id)
+    if variant is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    normalized: dict[str, Any] = {}
+    if changes.get("direction_id") is not None:
+        normalized["direction_id"] = str(changes["direction_id"])
+    if changes.get("name") is not None:
+        normalized["name"] = str(changes["name"])
+    if "selected_projects" in changes and changes["selected_projects"] is not None:
+        selection = _normalize_project_selection(
+            changes["selected_projects"]
+        )
+        source_id = variant.get("source_resume_id") or ""
+        source = (
+            context._resumes.get_master_resume(tenant_id, source_id)
+            if source_id
+            else None
+        )
+        records = (
+            {
+                item["project_key"]: item
+                for item in _project_records(
+                    source.get("content") or ""
+                )
+            }
+            if source is not None
+            else None
+        )
+        if records is not None:
+            missing = [
+                item["project_key"]
+                for item in selection
+                if item["project_key"] not in records
+            ]
+            if missing:
+                raise ResumeLibraryError(
+                    "project_key_unresolved",
+                    "One or more selected project keys are not present in "
+                    "the source",
+                    status_code=422,
+                )
+        normalized["selected_projects"] = [
+            {
+                "project_key": item["project_key"],
+                "title": (
+                    records[item["project_key"]]["title"]
+                    if records is not None
+                    and item["project_key"] in records
+                    else item.get("title", "")
+                ),
+                "section": (
+                    records[item["project_key"]]["section"]
+                    if records is not None
+                    and item["project_key"] in records
+                    else item.get("section", "")
+                ),
+            }
+            for item in selection
+        ]
+    if "project_rules" in changes and changes["project_rules"] is not None:
+        normalized["project_rules"] = _normalize_project_rules(
+            changes["project_rules"]
+        )
+    if changes.get("sync_mode") is not None:
+        normalized["sync_mode"] = _validate_sync_mode(
+            changes["sync_mode"]
+        )
+    updated = context._resumes.update_resume_variant_config(
+        tenant_id, variant_id, normalized
+    )
+    if updated is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    if sync_after and updated.get("source_resume_id"):
+        previous_keys = [
+            str(item.get("project_key") or "")
+            for item in (variant.get("selected_projects") or [])
+        ]
+        current_keys = [
+            str(item.get("project_key") or "")
+            for item in (updated.get("selected_projects") or [])
+        ]
+        selection_changed = previous_keys != current_keys
+        if updated.get("sync_mode") == "auto" and (
+            normalized.get("selected_projects") is not None
+            or normalized.get("sync_mode") == "auto"
+        ):
+            return sync_resume_variant(tenant_id, variant_id)["variant"]
+        if selection_changed and updated.get("sync_state") != "source_missing":
+            stale = context._resumes.set_variant_sync_state(
+                tenant_id,
+                variant_id,
+                "stale",
+                "项目选择已变更，等待同步",
+            )
+            if stale is not None:
+                return stale
+    return updated
+
+
+def sync_resume_variant(
+    tenant_id: str, variant_id: str
+) -> dict[str, Any]:
+    variant = context._resumes.get_resume_variant(tenant_id, variant_id)
+    if variant is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    if variant.get("archived"):
+        raise ResumeLibraryError(
+            "variant_archived", "Variant is archived", status_code=409
+        )
+    source_id = variant.get("source_resume_id")
+    if not source_id:
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id, variant_id, "source_missing", "来源已解除绑定"
+        )
+        return {"variant": updated, "changed": False, "warning": None}
+    source = context._resumes.get_master_resume(tenant_id, source_id)
+    if source is None:
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id,
+            variant_id,
+            "source_missing",
+            "来源主简历已不存在",
+        )
+        return {"variant": updated, "changed": False, "warning": None}
+    source_content = source.get("content") or ""
+    try:
+        rendered, missing, warning = _render_project_selection(
+            source_content,
+            list(variant.get("selected_projects") or []),
+        )
+    except Exception as exc:
+        logger.exception(
+            "Variant sync render failed variant=%s", variant_id
+        )
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id,
+            variant_id,
+            "error",
+            f"本地同步失败：{type(exc).__name__}",
+        )
+        return {"variant": updated, "changed": False, "warning": None}
+    if missing or rendered is None:
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id,
+            variant_id,
+            "needs_review",
+            "未匹配项目键：" + ", ".join(missing or ["unknown"]),
+        )
+        return {"variant": updated, "changed": False, "warning": warning}
+    carrier = context._resumes.get_master_resume(
+        tenant_id, variant_id
+    )
+    previous = (carrier or {}).get("content") or ""
+    try:
+        updated = context._resumes.apply_variant_sync(
+            tenant_id,
+            variant_id,
+            source_version=source["current_version"],
+            source_sha256=_resume_sha256(source_content),
+            content=rendered,
+            state="current",
+            error=None,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Variant sync persist failed variant=%s", variant_id
+        )
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id,
+            variant_id,
+            "error",
+            f"本地同步失败：{type(exc).__name__}",
+        )
+        return {"variant": updated, "changed": False, "warning": warning}
+    result = dict(updated or variant)
+    result["available_projects"] = inspect_resume_projects(
+        source_content
+    )["projects"]
+    result["warning"] = warning
+    return {
+        "variant": result,
+        "changed": rendered != previous,
+        "warning": warning,
+    }
+
+
+def detach_resume_variant(
+    tenant_id: str, variant_id: str
+) -> dict[str, Any]:
+    updated = context._resumes.detach_resume_variant(
+        tenant_id, variant_id
+    )
+    if updated is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    return updated
+
+
+def rebind_resume_variant(
+    tenant_id: str, variant_id: str, source_resume_id: str
+) -> dict[str, Any]:
+    if not str(source_resume_id or "").strip():
+        raise ResumeLibraryError(
+            "source_resume_required",
+            "A canonical source master resume is required",
+            status_code=422,
+        )
+    _canonical_source_or_error(tenant_id, source_resume_id)
+    updated = context._resumes.rebind_resume_variant(
+        tenant_id, variant_id, source_resume_id
+    )
+    if updated is None:
+        raise ResumeLibraryError(
+            "variant_not_found", "Variant not found", status_code=404
+        )
+    return sync_resume_variant(tenant_id, variant_id)["variant"]
+
+
+def sync_after_source_change(
+    tenant_id: str, source_resume_id: str
+) -> None:
+    """Sync auto variants after source save/rollback; never raises."""
+    for variant_id in context._resumes.list_variant_ids_for_source(
+        tenant_id, source_resume_id
+    ):
+        variant = context._resumes.get_resume_variant(
+            tenant_id, variant_id
+        )
+        if variant is None:
+            continue
+        try:
+            if variant.get("sync_mode") == "auto":
+                sync_resume_variant(tenant_id, variant_id)
+            elif variant.get("sync_state") == "current":
+                context._resumes.set_variant_sync_state(
+                    tenant_id,
+                    variant_id,
+                    "stale",
+                    "来源主简历已有新版本，等待手动同步",
+                )
+        except Exception as exc:  # source save must still succeed
+            logger.exception(
+                "Variant sync failed source=%s variant=%s",
+                source_resume_id,
+                variant_id,
+            )
+            context._resumes.set_variant_sync_state(
+                tenant_id,
+                variant_id,
+                "error",
+                f"本地同步失败：{type(exc).__name__}",
+            )
+
+
+def resume_projects_payload(
+    tenant_id: str, resume_id: str
+) -> dict[str, Any]:
+    resume = context._resumes.get_master_resume(tenant_id, resume_id)
+    if resume is None:
+        raise ResumeLibraryError(
+            "source_resume_not_found",
+            "Master resume not found",
+            status_code=404,
+        )
+    content = resume.get("content") or ""
+    inspection = inspect_resume_projects(content)
+    return {
+        "source_version": resume["current_version"],
+        "source_sha256": _resume_sha256(content),
+        "projects": inspection["projects"],
+        "reason": inspection["reason"],
+    }

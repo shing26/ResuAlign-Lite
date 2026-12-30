@@ -192,6 +192,17 @@ def apply_resume_optimize_items(
     if not applied:
         raise HTTPException(status_code=422, detail="没有可应用的优化项")
     updated = context._resumes.update_master_resume(tenant_id, resume_id, new_content)
+    if updated is not None and context._resumes_service is not None:
+        try:
+            context._resumes_service.sync_after_source_change(
+                tenant_id, resume_id
+            )
+        except Exception:
+            # Auto-sync is best-effort and must never turn a successful
+            # source save into a failed optimize/apply response.
+            logger.exception(
+                "Resume library sync hook failed resume=%s", resume_id
+            )
     return {
         "resume": updated,
         "applied": applied,

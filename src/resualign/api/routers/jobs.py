@@ -1053,6 +1053,7 @@ def run_workbench(job_id: str, req: WorkbenchRunRequest, request: Request, user:
         'queued',
         workbench_job_id=analysis_job_id,
         workbench_resume_id=req.master_resume_id,
+        workbench_resume_version=resume['current_version'],
         tailor_granularity=req.granularity,
         tailor_focus=req.prompt_focus,
         custom_prompt=req.custom_prompt,
@@ -1080,7 +1081,26 @@ def accept_workbench_diffs(job_id: str, req: WorkbenchAcceptRequest, user: dict[
             raise HTTPException(
                 status_code=404, detail='Workbench job not found or not finished'
             )
-    pinned = context._resumes.get_master_resume(user['user_id'], job.get('workbench_resume_id') or '')
+    pinned_version = job.get('workbench_resume_version')
+    resume_id = job.get('workbench_resume_id') or ''
+    if pinned_version is None:
+        pinned = context._resumes.get_master_resume(
+            user['user_id'], resume_id
+        )
+        if pinned is not None:
+            # Legacy rows predate version pinning: pin the version actually
+            # used so a later source save cannot shift this job's base text.
+            pinned_version = pinned.get('current_version')
+            if pinned_version is not None:
+                context._jobs.update_job(
+                    user['user_id'],
+                    job_id,
+                    workbench_resume_version=int(pinned_version),
+                )
+    else:
+        pinned = context._resumes.get_master_resume_version(
+            user['user_id'], resume_id, int(pinned_version)
+        )
     if pinned is None:
         raise HTTPException(status_code=404, detail='Pinned master resume not found')
     base_text = pinned['content']

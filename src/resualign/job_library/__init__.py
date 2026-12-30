@@ -264,6 +264,7 @@ _JOB_UPDATE_PARAMETERS = (
     "generated_at",
     "workbench_job_id",
     "workbench_resume_id",
+    "workbench_resume_version",
     "tailor_granularity",
     "tailor_focus",
     "custom_prompt",
@@ -319,6 +320,7 @@ _JOB_UPDATE_SIMPLE_FIELDS = (
     ("generated_at", "generated_at", None),
     ("workbench_job_id", "workbench_job_id", None),
     ("workbench_resume_id", "workbench_resume_id", None),
+    ("workbench_resume_version", "workbench_resume_version", None),
     ("tailor_granularity", "tailor_granularity", None),
     ("tailor_focus", "tailor_focus", None),
     ("custom_prompt", "custom_prompt", None),
@@ -738,6 +740,7 @@ CREATE TABLE IF NOT EXISTS library_jobs (
     match_stale INTEGER NOT NULL DEFAULT 0,
     workbench_job_id TEXT,
     workbench_resume_id TEXT,
+    workbench_resume_version INTEGER,
     tailor_granularity TEXT,
     tailor_focus TEXT,
     custom_prompt TEXT,
@@ -1297,6 +1300,13 @@ class JobLibraryStore(_SqliteStore):
             "ALTER TABLE library_jobs ADD COLUMN "
             "rejected_diff_ids_json TEXT NOT NULL DEFAULT '[]'",
         ),
+        # 51（RA-RESUME-LIB-1）：工作台钉住运行时的主简历版本。旧任务行
+        # 保持 NULL，采纳时回退为当前版本并写回指针。
+        (
+            51,
+            "ALTER TABLE library_jobs ADD COLUMN "
+            "workbench_resume_version INTEGER",
+        ),
     )
 
     def validate_status(self, status: str) -> str:
@@ -1336,6 +1346,26 @@ class JobLibraryStore(_SqliteStore):
                 )
             except sqlite3.IntegrityError:
                 continue
+
+    def _current_resume_version(
+        self, tenant_id: str, resume_id: str
+    ) -> int | None:
+        """Return the master resume version pinned at run start, if any."""
+        with self._lock:
+            self._ensure_initialized()
+            with self._connect() as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'master_resumes'"
+                ).fetchone()
+                if exists is None:
+                    return None
+                row = conn.execute(
+                    "SELECT current_version FROM master_resumes "
+                    "WHERE resume_id = ? AND tenant_id = ?",
+                    (resume_id, tenant_id),
+                ).fetchone()
+                return int(row["current_version"]) if row else None
 
     def create_job(
         self,
@@ -2176,6 +2206,7 @@ class JobLibraryStore(_SqliteStore):
         generated_at: float | None = None,
         workbench_job_id: str | None = None,
         workbench_resume_id: str | None = None,
+        workbench_resume_version: int | None = None,
         tailor_granularity: str | None = None,
         tailor_focus: str | None = None,
         custom_prompt: str | None = None,
@@ -2207,6 +2238,15 @@ class JobLibraryStore(_SqliteStore):
         ):
             updates["alignment_reason"] = "model_failed"
         _validate_job_update(updates)
+        if (
+            updates.get("workbench_resume_id")
+            and updates.get("workbench_resume_version") is None
+        ):
+            pinned_version = self._current_resume_version(
+                tenant_id, updates["workbench_resume_id"]
+            )
+            if pinned_version is not None:
+                updates["workbench_resume_version"] = pinned_version
         append_only_snapshot, snapshot_applied_at, lifecycle_found = (
             _resolve_job_update_lifecycle(
                 self, tenant_id, job_id, updates, revive=revive
@@ -3688,6 +3728,7 @@ class JobLibraryStore(_SqliteStore):
             "match_stale": bool(row["match_stale"]),
             "workbench_job_id": row["workbench_job_id"],
             "workbench_resume_id": row["workbench_resume_id"],
+            "workbench_resume_version": row["workbench_resume_version"],
             "tailor_granularity": row["tailor_granularity"],
             "tailor_focus": row["tailor_focus"],
             "custom_prompt": row["custom_prompt"],
