@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
 import resualign.api as api_module
 from resualign.api import app
 from resualign.jobs import JobRegistry
-from resualign.workspace import MasterResumeStore, UserStore
+from resualign.workspace import (
+    _MASTER_RESUME_SCHEMA,
+    MasterResumeStore,
+    UserStore,
+)
 from tests.conftest import fake_password
 
 client = TestClient(app)
@@ -1147,3 +1153,212 @@ def test_cross_tenant_isolation_for_library_resources():
     )
     assert foreign_order.status_code == 422
     assert foreign_order.json()["detail"]["code"] == "invalid_direction_order"
+
+
+def test_strategy_presets_persist_per_variant_and_update():
+    source = _source()
+    projects = _projects(source["resume_id"])
+    direction = _direction()
+    presets = {
+        "max_three_projects": False,
+        "dual_three_project": False,
+    }
+    variant = client.post(
+        "/api/resume-variants",
+        json={
+            "direction_id": direction["direction_id"],
+            "source_resume_id": source["resume_id"],
+            "name": "Preset variant",
+            "selected_projects": projects,
+            "project_rules": [],
+            "strategy_presets": presets,
+            "sync_mode": "auto",
+        },
+        headers=_headers(),
+    )
+    assert variant.status_code == 201, variant.text
+    body = variant.json()
+    assert body["strategy_presets"] == {
+        "max_three_projects": False,
+        "dual_three_project": False,
+        "reorder_keeps_content": True,
+        "order_is_narrative": True,
+    }
+
+    updated = client.patch(
+        f"/api/resume-variants/{body['resume_id']}",
+        json={
+            "strategy_presets": {
+                "reorder_keeps_content": False,
+                "order_is_narrative": False,
+            }
+        },
+        headers=_headers(),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["strategy_presets"] == {
+        "max_three_projects": False,
+        "dual_three_project": False,
+        "reorder_keeps_content": False,
+        "order_is_narrative": False,
+    }
+
+    other = _headers("presets-other@example.com")
+    hidden = client.get(
+        f"/api/resume-variants/{body['resume_id']}", headers=other
+    )
+    assert hidden.status_code == 404
+
+
+def test_strategy_presets_reject_non_boolean():
+    source = _source()
+    direction = _direction()
+    response = client.post(
+        "/api/resume-variants",
+        json={
+            "direction_id": direction["direction_id"],
+            "source_resume_id": source["resume_id"],
+            "name": "Bad preset variant",
+            "strategy_presets": {"max_three_projects": "yes"},
+            "sync_mode": "auto",
+        },
+        headers=_headers(),
+    )
+    assert response.status_code == 422
+    assert (
+        response.json()["detail"]["code"] == "invalid_strategy_presets"
+    )
+
+
+def test_migration_6_adds_strategy_presets_column(tmp_path):
+    db_path = tmp_path / "legacy-library.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(_MASTER_RESUME_SCHEMA)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "store TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, "
+            "applied_at REAL NOT NULL, PRIMARY KEY (store, version))"
+        )
+        now = 1700000000.0
+        for version in range(1, 6):
+            conn.execute(
+                "INSERT INTO schema_migrations (store, version, applied_at) "
+                "VALUES (?, ?, ?)",
+                ("MasterResumeStore", version, now),
+            )
+    store = MasterResumeStore(db_path=db_path)
+    store.list_resume_directions("legacy-tenant")
+    with sqlite3.connect(db_path) as conn:
+        columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(resume_variants)"
+            ).fetchall()
+        }
+        applied = {
+            row[0]
+            for row in conn.execute(
+                "SELECT version FROM schema_migrations WHERE store = ?",
+                ("MasterResumeStore",),
+            ).fetchall()
+        }
+    assert "strategy_presets_json" in columns
+    assert 6 in applied
+
+
+def test_disabling_max_three_projects_allows_four_selected():
+    content = (
+        "# Summary\nAlex\n\n## Projects\n\n"
+        "### Alpha\n- Alpha fact\n\n"
+        "### Beta\n- Beta fact\n\n"
+        "### Gamma\n- Gamma fact\n\n"
+        "### Delta\n- Delta fact\n\n"
+        "## Skills\nPython\n"
+    )
+    source = _source(content)
+    projects = _projects(source["resume_id"])
+    assert len(projects) == 4
+    direction = _direction("Four-project direction")
+    response = client.post(
+        "/api/resume-variants",
+        json={
+            "direction_id": direction["direction_id"],
+            "source_resume_id": source["resume_id"],
+            "name": "Four projects",
+            "selected_projects": projects,
+            "project_rules": [],
+            "strategy_presets": {"max_three_projects": False},
+            "sync_mode": "auto",
+        },
+        headers=_headers(),
+    )
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert len(saved["selected_projects"]) == 4
+    assert saved["strategy_presets"]["max_three_projects"] is False
+    carrier = client.get(
+        f"/api/master-resumes/{saved['resume_id']}", headers=_headers()
+    ).json()
+    assert carrier["content"].count("### ") == 4
+
+
+def test_unclassified_projection_consistent_across_list_and_detail():
+    source = _source()
+    listed = client.get("/api/master-resumes", headers=_headers()).json()
+    assert listed[0]["unclassified"] is True
+    detail = client.get(
+        f"/api/master-resumes/{source['resume_id']}", headers=_headers()
+    ).json()
+    assert detail["unclassified"] is True
+
+    direction = _direction()
+    projects = _projects(source["resume_id"])
+    variant = _variant(
+        source["resume_id"], direction["direction_id"], projects
+    )
+    listed = client.get("/api/master-resumes", headers=_headers()).json()
+    master = next(
+        item
+        for item in listed
+        if item["resume_id"] == source["resume_id"]
+    )
+    assert master["unclassified"] is False
+    assert master["kind"] == "master"
+    assert variant["direction_id"] == direction["direction_id"]
+
+    second = _source("# Summary\nBob\n\n## Projects\n\n### Gamma\n- g")
+    listed = client.get("/api/master-resumes", headers=_headers()).json()
+    second_row = next(
+        item for item in listed if item["resume_id"] == second["resume_id"]
+    )
+    assert second_row["unclassified"] is True
+
+
+def test_import_match_preselection_is_tenant_scoped_with_reasons():
+    _direction("测试开发")
+    _direction("AI 应用开发版")
+    content = (
+        "# Summary\nSam\n\n## Projects\n\n### E2E 平台\n"
+        "- 自动化测试与质量保障\n- Python 脚本\n"
+    )
+    matched = client.post(
+        "/api/resume-directions/match",
+        json={"content": content},
+        headers=_headers(),
+    )
+    assert matched.status_code == 200
+    candidates = matched.json()["candidates"]
+    names = [item["name"] for item in candidates]
+    assert "测试开发" in names
+    dev = next(item for item in candidates if item["name"] == "测试开发")
+    assert dev["reason"].startswith("命中关键词")
+    assert "自动化测试" in dev["matched"] or "质量保障" in dev["matched"]
+
+    other = _headers("match-other@example.com")
+    empty = client.post(
+        "/api/resume-directions/match",
+        json={"content": content},
+        headers=other,
+    )
+    assert empty.status_code == 200
+    assert empty.json()["candidates"] == []

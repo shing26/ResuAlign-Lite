@@ -15,6 +15,7 @@ from ...resume_optimize import (
     _SECTION_HEADING_LINE_RE,
     extract_project_modules,
 )
+from ...strategy import _DIRECTION_TERMS
 from ...workspace import ResumeLibraryError
 
 logger = logging.getLogger(__name__)
@@ -280,10 +281,12 @@ def inspect_resume_projects(content: str) -> dict[str, Any]:
 
 def _normalize_project_selection(
     selected_projects: list[Any] | None,
+    *,
+    max_projects: int | None = 3,
 ) -> list[dict[str, str]]:
     if selected_projects is None:
         return []
-    if len(selected_projects) > 3:
+    if max_projects is not None and len(selected_projects) > max_projects:
         raise ResumeLibraryError(
             "invalid_project_selection",
             "At most three projects may be selected",
@@ -355,6 +358,42 @@ def _normalize_project_rules(
             }
         )
     return result
+
+
+def _normalize_strategy_presets(
+    strategy_presets: dict[str, Any] | None,
+) -> dict[str, bool]:
+    """Keep only the four known preset keys; every value must be a boolean.
+
+    Missing keys are intentionally dropped here and default to enabled on
+    read (the store projection fills them with ``True``).
+    """
+    if strategy_presets is None:
+        return {}
+    if not isinstance(strategy_presets, dict):
+        raise ResumeLibraryError(
+            "invalid_strategy_presets",
+            "Strategy presets must be an object",
+            status_code=422,
+        )
+    known = {
+        "max_three_projects",
+        "dual_three_project",
+        "reorder_keeps_content",
+        "order_is_narrative",
+    }
+    normalized: dict[str, bool] = {}
+    for key, value in strategy_presets.items():
+        if key not in known:
+            continue
+        if not isinstance(value, bool):
+            raise ResumeLibraryError(
+                "invalid_strategy_presets",
+                f"Strategy preset {key} must be a boolean",
+                status_code=422,
+            )
+        normalized[key] = value
+    return normalized
 
 
 def _validate_sync_mode(value: Any) -> str:
@@ -580,6 +619,49 @@ def list_resume_directions(
     }
 
 
+def match_resume_directions(
+    tenant_id: str, content: str
+) -> dict[str, Any]:
+    """Deterministic direction pre-selection for the import confirmation.
+
+    The match is a pre-selection only: it returns the tenant's active
+    directions whose known keywords appear in the resume, each with the
+    matched terms as the visible reason. The user can change or skip every
+    candidate; no direction is created or assigned here.
+    """
+    directions = context._resumes.list_resume_directions(tenant_id)
+    norm = re.sub(r"\s+", "", (content or "")).lower()
+    candidates: list[dict[str, Any]] = []
+    for direction in directions:
+        name = str(direction.get("name") or "").strip()
+        terms = list(_DIRECTION_TERMS.get(name, ()))
+        if not terms:
+            words = [
+                word
+                for word in re.split(r"[·/、\s]+", name)
+                if len(word) >= 2
+            ]
+            terms = words
+        matched = [
+            term
+            for term in terms
+            if term and term.replace(" ", "") in norm
+        ]
+        if matched:
+            candidates.append(
+                {
+                    "direction_id": direction["direction_id"],
+                    "name": name,
+                    "matched": matched[:8],
+                    "reason": f"命中关键词：{'、'.join(matched[:8])}",
+                }
+            )
+    candidates.sort(
+        key=lambda item: len(item["matched"]), reverse=True
+    )
+    return {"candidates": candidates}
+
+
 def create_resume_direction(
     tenant_id: str, name: str, description: str = ""
 ) -> dict[str, Any]:
@@ -666,6 +748,7 @@ def create_resume_variant(
     name: str | None,
     selected_projects: list[Any] | None,
     project_rules: list[Any] | None,
+    strategy_presets: dict[str, Any] | None,
     sync_mode: str | None,
 ) -> dict[str, Any]:
     if not str(source_resume_id or "").strip():
@@ -676,8 +759,14 @@ def create_resume_variant(
         )
     direction = _direction_or_error(tenant_id, direction_id)
     source = _canonical_source_or_error(tenant_id, source_resume_id)
-    selection = _normalize_project_selection(selected_projects)
     rules = _normalize_project_rules(project_rules)
+    presets = _normalize_strategy_presets(strategy_presets)
+    selection = _normalize_project_selection(
+        selected_projects,
+        max_projects=(
+            3 if presets.get("max_three_projects", True) else None
+        ),
+    )
     mode = _validate_sync_mode(sync_mode)
     source_content = source.get("content") or ""
     if not source_content.strip():
@@ -736,6 +825,7 @@ def create_resume_variant(
         content=rendered,
         selected_projects=selection,
         project_rules=rules,
+        strategy_presets=presets,
         sync_mode=mode,
         source_version=source["current_version"],
         source_sha256=_resume_sha256(source_content),
@@ -768,8 +858,20 @@ def update_resume_variant_config(
     if changes.get("name") is not None:
         normalized["name"] = str(changes["name"])
     if "selected_projects" in changes and changes["selected_projects"] is not None:
+        effective_presets = dict(
+            variant.get("strategy_presets") or {}
+        )
+        if "strategy_presets" in changes:
+            effective_presets.update(
+                _normalize_strategy_presets(changes["strategy_presets"])
+            )
         selection = _normalize_project_selection(
-            changes["selected_projects"]
+            changes["selected_projects"],
+            max_projects=(
+                3
+                if effective_presets.get("max_three_projects", True)
+                else None
+            ),
         )
         source_id = variant.get("source_resume_id") or ""
         source = (
@@ -822,6 +924,11 @@ def update_resume_variant_config(
         normalized["project_rules"] = _normalize_project_rules(
             changes["project_rules"]
         )
+    if "strategy_presets" in changes:
+        normalized["strategy_presets"] = {
+            **(variant.get("strategy_presets") or {}),
+            **_normalize_strategy_presets(changes["strategy_presets"]),
+        }
     if changes.get("sync_mode") is not None:
         normalized["sync_mode"] = _validate_sync_mode(
             changes["sync_mode"]

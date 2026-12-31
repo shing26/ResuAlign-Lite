@@ -16,6 +16,7 @@ from ..schemas import (
     MasterResumeRollbackRequest,
     MasterResumeUpdateRequest,
     ResumeDirectionCreateRequest,
+    ResumeDirectionMatchRequest,
     ResumeDirectionOrderRequest,
     ResumeDirectionUpdateRequest,
     ResumeProfileEditRequest,
@@ -327,6 +328,17 @@ def resume_direction_catalog(
     }
 
 
+@router.post('/api/resume-directions/match')
+def match_resume_directions(
+    req: ResumeDirectionMatchRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Pre-select active directions for an imported resume, with reasons."""
+    return context._resumes_service.match_resume_directions(
+        user['user_id'], req.content
+    )
+
+
 @router.put('/api/resume-directions/order')
 def reorder_resume_directions(
     req: ResumeDirectionOrderRequest,
@@ -415,6 +427,7 @@ def create_resume_variant(
                 if req.project_rules is not None
                 else None
             ),
+            strategy_presets=req.strategy_presets,
             sync_mode=req.sync_mode,
         )
     except Exception as exc:
@@ -455,6 +468,8 @@ def update_resume_variant(
         changes['project_rules'] = [
             item.model_dump() for item in req.project_rules
         ]
+    if req.strategy_presets is not None:
+        changes['strategy_presets'] = req.strategy_presets
     if req.sync_mode is not None:
         changes['sync_mode'] = req.sync_mode
     try:
