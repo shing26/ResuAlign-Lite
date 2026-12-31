@@ -593,7 +593,7 @@ test("update-master-resume 原地反哺接线（source contract）", () => {
   assert.match(canvas, /workbench_resume_id/, "guarded by pinned resume id");
   const main = read("main.js");
   assert.match(main, /"confirm-update-master"/, "confirm action exists");
-  assert.match(main, /版本时间线/, "rollback affordance surfaced in modal copy");
+  assert.match(main, /修订历史/, "rollback affordance surfaced in modal copy");
 });
 
 /* ------------------------------------------------------------------ */

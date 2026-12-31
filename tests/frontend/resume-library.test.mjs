@@ -10,6 +10,8 @@ globalThis.window = runtimeWindow;
 globalThis.localStorage = runtimeWindow.localStorage;
 const {
   RESUME_DIRECTION_TEMPLATES,
+  presetCheckboxesHtml,
+  projectPickerHtml,
   resumeLibrarySectionHtml,
 } = await import("../../src/resualign/static/app/resume-library.js");
 const { alignmentControls, versionTimelineHtml } = await import(
@@ -26,6 +28,52 @@ test("empty library shows empty state without auto-seeding the four templates", 
   assert.match(html, /查看模板/);
   assert.doesNotMatch(html, /AI 应用开发版/);
   assert.equal(RESUME_DIRECTION_TEMPLATES.length, 4);
+});
+
+test("project picker keeps every project visible and presets default on", () => {
+  const projects = ["Alpha", "Beta", "Gamma", "Delta"].map((title, index) => ({
+    project_key: `p${index + 1}`,
+    title,
+    section: "项目",
+  }));
+  const picker = projectPickerHtml(projects, ["p2", "p1"]);
+  for (const title of ["Alpha", "Beta", "Gamma", "Delta"]) {
+    assert.match(picker, new RegExp(title));
+  }
+  assert.equal((picker.match(/data-resume-library-project-row/g) || []).length, 4);
+  assert.match(picker, /data-resume-library-project-order/);
+  const presets = presetCheckboxesHtml({ max_three_projects: false });
+  assert.match(presets, /data-resume-library-preset="max_three_projects"/);
+  assert.doesNotMatch(presets, /data-resume-library-preset="max_three_projects" checked/);
+  assert.match(presets, /data-resume-library-preset="order_is_narrative" checked/);
+});
+
+test("direction variant card lists every selected project without truncation", () => {
+  const html = resumeLibrarySectionHtml(
+    [{ direction_id: "d1", name: "全栈方向", description: "", sort_order: 0 }],
+    [{
+      resume_id: "v1",
+      direction_id: "d1",
+      name: "全栈版",
+      current_version: 1,
+      source_resume_id: "m1",
+      source: { title: "主简历", current_version: 1 },
+      selected_projects: [
+        { project_key: "p1", title: "Alpha" },
+        { project_key: "p2", title: "Beta" },
+        { project_key: "p3", title: "Gamma" },
+        { project_key: "p4", title: "Delta" },
+      ],
+      project_rules: [],
+      sync_mode: "auto",
+      sync_state: "current",
+    }],
+    [],
+  );
+  for (const title of ["Alpha", "Beta", "Gamma", "Delta"]) {
+    assert.match(html, new RegExp(title));
+  }
+  assert.match(html, /data-variant-project-list/);
 });
 
 test("custom directions render in server order with one variant per direction", () => {
@@ -61,7 +109,7 @@ test("custom directions render in server order with one variant per direction", 
   assert.match(html, /主简历 · v5/);
   assert.match(html, /有更新/);
   assert.doesNotMatch(html, /第四条不应展示/);
-  assert.match(html, /创建定向版本/);
+  assert.match(html, /创建方向版本/);
 });
 
 test("variant actions include explicit sync, source rebind/detach and read-only content", () => {
@@ -96,6 +144,18 @@ test("variant actions include explicit sync, source rebind/detach and read-only 
 test("old hard-coded direction matcher is removed from the frontend", () => {
   assert.doesNotMatch(read("graft.js"), /VERSION_MATCH_HINTS|RESUME_VERSION_LIBRARY/);
   assert.match(read("resume-center.js"), /\/api\/resume-directions|loadResumeLibraryState/);
+});
+
+test("empty resume center hides advanced panels while import confirmation stays explicit", () => {
+  const center = read("resume-center.js");
+  assert.match(center, /hasResumes \? `<aside class="resume-right-rail">/);
+  assert.match(center, /data-resume-unclassified/);
+  const main = read("main.js");
+  assert.match(main, /data-form="resume-import-assign"/);
+  assert.match(main, /data-import-direction/);
+  assert.match(main, /data-import-match-reason/);
+  assert.match(main, /name="new_direction_name"/);
+  assert.match(main, /data-action="resume-import-skip"/);
 });
 
 test("all sync states render distinct badges and source/sync actions", () => {
@@ -138,7 +198,7 @@ test("workbench selector groups canonical and variant resumes and warns on stale
       { resume_id: "m1", title: "主简历", current_version: 3 },
       {
         resume_id: "v1",
-        title: "定向版本",
+        title: "方向版本",
         current_version: 2,
         kind: "variant",
         variant: {
@@ -150,7 +210,7 @@ test("workbench selector groups canonical and variant resumes and warns on stale
     "job-1",
   );
   assert.match(html, /<optgroup label="主简历">/);
-  assert.match(html, /<optgroup label="定向版本">/);
+  assert.match(html, /<optgroup label="方向版本">/);
   assert.match(html, /data-workbench-variant-warning/);
   assert.match(html, /来源已更新到 v3/);
   assert.match(html, /已保存的 v2/);
