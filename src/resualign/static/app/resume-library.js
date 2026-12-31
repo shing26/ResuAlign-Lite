@@ -1,15 +1,6 @@
 import { api, closeModal, showModal, state, toast } from "./events.js";
 import { esc, formatDate } from "./format.js";
 
-/* Optional starting points only. They are never auto-inserted into a
- * tenant: the server remains the source of truth for every direction. */
-export const RESUME_DIRECTION_TEMPLATES = [
-  { key: "ai", name: "AI 应用开发版", hint: "面向 AI 应用与 Agent 工程岗位" },
-  { key: "backend", name: "后端全栈版", hint: "面向服务端与全栈工程岗位" },
-  { key: "agent", name: "Agent·RAG 版", hint: "面向检索增强与智能体岗位" },
-  { key: "java", name: "Java 版", hint: "面向 Java 服务端岗位" },
-];
-
 const STATE_META = {
   current: ["已同步", "badge-green"],
   stale: ["有更新", "badge-amber"],
@@ -181,6 +172,7 @@ export async function loadResumeLibraryState() {
   } catch (error) {
     state.resumeDirections = [];
     state.resumeVariants = [];
+    state.resumeDirectionCatalog = { vocabulary: [], templates: [], directions: [] };
     return {
       directions: [],
       variants: [],
@@ -314,17 +306,47 @@ function openDirectionEditor(direction = null) {
   );
 }
 
+export function templateCreationPlan(directions = [], templates = []) {
+  const existingNames = new Set(
+    safeList(directions)
+      .map((item) => text(item && item.name).toLowerCase())
+      .filter(Boolean),
+  );
+  const planned = new Set();
+  const missing = [];
+  safeList(templates).forEach((template) => {
+    const name = text(template && template.name);
+    const key = name.toLowerCase();
+    if (!name || existingNames.has(key) || planned.has(key)) return;
+    planned.add(key);
+    missing.push({ name, description: text(template.hint) });
+  });
+  return missing;
+}
+
 function openTemplatePicker() {
-  const templates = safeList(state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates);
-  const rows = (templates.length ? templates : RESUME_DIRECTION_TEMPLATES);
+  const templates = safeList(
+    state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates,
+  );
+  if (!templates.length) {
+    showModal(
+      "可选的推荐模板",
+      `<p class="small muted" data-resume-templates-empty>推荐模板加载失败或当前不可用，请刷新重试；仍可直接新增自定义方向。</p>
+      <div class="actions"><button class="btn btn-ghost" type="button" data-action="close-modal">关闭</button></div>`,
+    );
+    return;
+  }
   showModal(
     "可选的推荐模板",
-    `<p class="small muted">模板只在点击后创建一个普通自定义方向，不会自动绑定简历。</p>
-    <div class="graft-version-library__grid">${rows.map((item) => `
+    `<p class="small muted">四个模板只在确认后一次创建为普通自定义方向，不会自动绑定简历；关闭或取消不会创建任何方向，也不会改动已有方向与归属。</p>
+    <div class="graft-version-library__grid" data-resume-template-grid>${templates.map((item) => `
       <article class="graft-version-card">
-        <strong>${esc(item.name)}</strong><p class="small muted">${esc(item.hint)}</p>
-        <button class="btn btn-outline btn-sm" type="button" data-action="resume-library-template-use" data-template="${esc(item.key)}">创建此方向</button>
-      </article>`).join("")}</div>`,
+        <strong>${esc(item.name)}</strong><p class="small muted">${esc(item.hint || "")}</p>
+      </article>`).join("")}</div>
+    <div class="actions">
+      <button class="btn btn-ghost" type="button" data-action="close-modal">取消</button>
+      <button class="btn btn-primary" type="button" data-action="resume-library-templates-apply">一键创建四个方向</button>
+    </div>`,
   );
 }
 
@@ -339,17 +361,42 @@ export async function resumeLibraryAction(button, action) {
     openTemplatePicker();
     return false;
   }
-  if (action === "resume-library-template-use") {
-    const templates = safeList(state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates);
-    const template = (templates.length ? templates : RESUME_DIRECTION_TEMPLATES)
-      .find((item) => item.key === button.dataset.template);
-    if (!template) return false;
-    await api("/api/resume-directions", {
-      method: "POST",
-      body: JSON.stringify({ name: template.name, description: template.hint }),
-    });
+  if (action === "resume-library-templates-apply") {
+    const templates = safeList(
+      state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates,
+    );
+    if (!templates.length) {
+      toast("推荐模板不可用：未能读取服务端模板目录，请刷新重试。", "error");
+      return false;
+    }
+    const plan = templateCreationPlan(state.resumeDirections, templates);
+    if (!plan.length) {
+      closeModal();
+      toast("四个推荐方向已存在，已保留原有方向与归属。", "info");
+      return true;
+    }
+    let created = 0;
+    let failed = 0;
+    for (const item of plan) {
+      try {
+        await api("/api/resume-directions", {
+          method: "POST",
+          body: JSON.stringify(item),
+        });
+        created += 1;
+      } catch {
+        failed += 1;
+      }
+    }
     closeModal();
-    toast("已按模板创建方向，可继续改名或编辑。", "success");
+    if (failed) {
+      toast(
+        `已创建 ${created} 个推荐方向，${failed} 个未能创建（可能已存在），可稍后重试。`,
+        created ? "info" : "error",
+      );
+    } else {
+      toast(`已一键创建 ${created} 个推荐方向，可继续改名或创建方向版本。`, "success");
+    }
     return true;
   }
   if (action === "resume-library-direction-edit") {

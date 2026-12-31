@@ -7,13 +7,16 @@ import { Window } from "happy-dom";
 
 const runtimeWindow = new Window();
 globalThis.window = runtimeWindow;
+globalThis.document = runtimeWindow.document;
 globalThis.localStorage = runtimeWindow.localStorage;
 const {
-  RESUME_DIRECTION_TEMPLATES,
   presetCheckboxesHtml,
   projectPickerHtml,
+  resumeLibraryAction,
   resumeLibrarySectionHtml,
+  templateCreationPlan,
 } = await import("../../src/resualign/static/app/resume-library.js");
+const { state } = await import("../../src/resualign/static/app/events.js");
 const { alignmentControls, versionTimelineHtml } = await import(
   "../../src/resualign/static/app/format.js"
 );
@@ -27,7 +30,111 @@ test("empty library shows empty state without auto-seeding the four templates", 
   assert.match(html, /data-resume-library-empty/);
   assert.match(html, /查看模板/);
   assert.doesNotMatch(html, /AI 应用开发版/);
-  assert.equal(RESUME_DIRECTION_TEMPLATES.length, 4);
+  assert.doesNotMatch(read("resume-library.js"), /RESUME_DIRECTION_TEMPLATES/);
+});
+
+test("template catalog is server-sourced and the picker is one-click only", () => {
+  const source = read("resume-library.js");
+  assert.doesNotMatch(source, /RESUME_DIRECTION_TEMPLATES/);
+  assert.doesNotMatch(source, /key:\s*"ai"/);
+  assert.doesNotMatch(source, /key:\s*"backend"/);
+  assert.doesNotMatch(source, /key:\s*"agent"/);
+  assert.doesNotMatch(source, /key:\s*"java"/);
+  assert.match(source, /resumeDirectionCatalog\.templates/);
+  assert.match(source, /data-action="resume-library-templates-apply"/);
+  assert.match(source, /data-action="close-modal"/);
+  assert.doesNotMatch(source, /resume-library-template-use/);
+  const plan = templateCreationPlan(
+    [],
+    [
+      { key: "ai", name: "AI 应用开发版", hint: "h1" },
+      { key: "backend", name: "后端全栈版", hint: "h2" },
+      { key: "agent", name: "Agent·RAG 版", hint: "h3" },
+      { key: "java", name: "Java 版", hint: "h4" },
+    ],
+  );
+  assert.deepEqual(
+    plan.map((item) => item.name),
+    ["AI 应用开发版", "后端全栈版", "Agent·RAG 版", "Java 版"],
+  );
+});
+
+test("one-click preset creates the four directions and keeps existing ownership", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (path, options = {}) => {
+    requests.push({ path, options });
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({ direction_id: `created-${requests.length}` }),
+    };
+  };
+  runtimeWindow.document.body.innerHTML = '<div id="toast-region"></div>';
+  try {
+    state.token = "";
+    state.resumeDirections = [];
+    state.resumeDirectionCatalog = {
+      vocabulary: [],
+      directions: [],
+      templates: [
+        { key: "ai", name: "AI 应用开发版", hint: "h1" },
+        { key: "backend", name: "后端全栈版", hint: "h2" },
+        { key: "agent", name: "Agent·RAG 版", hint: "h3" },
+        { key: "java", name: "Java 版", hint: "h4" },
+      ],
+    };
+    await resumeLibraryAction(
+      { dataset: {} },
+      "resume-library-templates-apply",
+    );
+    assert.equal(requests.length, 4);
+    assert.ok(
+      requests.every(
+        (request) =>
+          request.path === "/api/resume-directions" &&
+          request.options.method === "POST",
+      ),
+    );
+    const postedNames = requests.map(
+      (request) => JSON.parse(request.options.body).name,
+    );
+    assert.deepEqual(postedNames, [
+      "AI 应用开发版",
+      "后端全栈版",
+      "Agent·RAG 版",
+      "Java 版",
+    ]);
+
+    requests.length = 0;
+    state.resumeDirections = [
+      { direction_id: "existing-ai", name: "AI 应用开发版" },
+    ];
+    await resumeLibraryAction(
+      { dataset: {} },
+      "resume-library-templates-apply",
+    );
+    assert.equal(requests.length, 3);
+    assert.ok(
+      requests.every(
+        (request) => JSON.parse(request.options.body).name !== "AI 应用开发版",
+      ),
+      "existing direction must be retained, not recreated",
+    );
+
+    requests.length = 0;
+    state.resumeDirectionCatalog.templates = [];
+    const result = await resumeLibraryAction(
+      { dataset: {} },
+      "resume-library-templates-apply",
+    );
+    assert.equal(result, false);
+    assert.equal(requests.length, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    state.resumeDirectionCatalog = { vocabulary: [], templates: [], directions: [] };
+    state.resumeDirections = [];
+  }
 });
 
 test("project picker keeps every project visible and presets default on", () => {

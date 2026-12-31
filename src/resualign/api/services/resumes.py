@@ -645,7 +645,7 @@ def match_resume_directions(
         matched = [
             term
             for term in terms
-            if term and term.replace(" ", "") in norm
+            if term and term.replace(" ", "").lower() in norm
         ]
         if matched:
             candidates.append(

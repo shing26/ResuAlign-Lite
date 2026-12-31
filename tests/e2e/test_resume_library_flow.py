@@ -129,6 +129,7 @@ def test_resume_library_ui_custom_direction_variant_sync_and_rebind(
     source_a_id = source_a["resume_id"]
     source_b_id = source_b["resume_id"]
     variant_id = None
+    existing_variant_id = None
     direction_ids: list[str] = []
     try:
         page.goto(f"{base_url}/#/resume/list", wait_until="domcontentloaded")
@@ -150,20 +151,91 @@ def test_resume_library_ui_custom_direction_variant_sync_and_rebind(
         modal.wait_for(timeout=10000)
         expect(
             modal.locator(
-                '[data-action="resume-library-template-use"]'
+                "[data-resume-template-grid] .graft-version-card"
             ).count()
             == 4,
-            "template picker should expose the four optional seeds",
+            "template picker should expose the four optional seeds from the catalog",
         )
-        modal.locator('[data-template="ai"]').click()
+        expect(
+            modal.locator('[data-action="resume-library-template-use"]').count()
+            == 0,
+            "templates must not be created one by one",
+        )
+        modal.locator('[data-action="close-modal"]').click()
+        _wait_modal_closed(page)
+        expect(
+            api_call("GET", "/api/resume-directions")["directions"] == [],
+            "closing the template picker must not leave four cards",
+        )
+        expect(
+            page.locator("[data-resume-direction]").count() == 0,
+            "closing the template picker must not render four cards",
+        )
+
+        existing_direction = api_call(
+            "POST",
+            "/api/resume-directions",
+            {"name": "AI 应用开发版", "description": "既有方向"},
+        )
+        direction_ids.append(existing_direction["direction_id"])
+        existing_variant = api_call(
+            "POST",
+            "/api/resume-variants",
+            {
+                "direction_id": existing_direction["direction_id"],
+                "source_resume_id": source_a_id,
+                "name": "既有归属版本",
+                "selected_projects": [],
+                "project_rules": [],
+                "sync_mode": "manual",
+            },
+        )
+        existing_variant_id = existing_variant["resume_id"]
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector(LIBRARY, timeout=15000)
+
+        page.locator(
+            f'{LIBRARY} [data-action="resume-library-templates"]'
+        ).first.click()
+        modal = page.locator(".modal-backdrop")
+        modal.wait_for(timeout=10000)
+        modal.locator('[data-action="resume-library-templates-apply"]').click()
         _wait_modal_closed(page)
         wait_for_function(
             page,
-            """() => document.querySelectorAll("[data-resume-direction]").length === 1""",
-            timeout=10000,
+            """() => document.querySelectorAll("[data-resume-direction]").length === 4""",
+            timeout=15000,
         )
-        template_direction = _direction_by_name(api_call, "AI 应用开发版")
-        direction_ids.append(template_direction["direction_id"])
+        directions = api_call("GET", "/api/resume-directions")["directions"]
+        expected_names = sorted(
+            ["AI 应用开发版", "后端全栈版", "Agent·RAG 版", "Java 版"]
+        )
+        expect(
+            sorted(item["name"] for item in directions) == expected_names,
+            f"one-click should create the four template directions, got "
+            f"{[item['name'] for item in directions]}",
+        )
+        preserved = _direction_by_name(api_call, "AI 应用开发版")
+        expect(
+            preserved["direction_id"] == existing_direction["direction_id"],
+            "existing direction must be preserved, not replaced",
+        )
+        for item in directions:
+            if item["direction_id"] != existing_direction["direction_id"]:
+                direction_ids.append(item["direction_id"])
+        preserved_variant = _variant_for(api_call, existing_variant_id)
+        expect(
+            preserved_variant["direction_id"]
+            == existing_direction["direction_id"]
+            and preserved_variant["resume_id"] == existing_variant_id,
+            "existing variant ownership must be retained",
+        )
+        # Archive the seeded ownership so later source-delete checks stay clean.
+        _raw_request(
+            base_url,
+            "DELETE",
+            f"/api/resume-variants/{existing_variant_id}",
+        )
 
         # --- 2. Custom direction create + keyboard-accessible reorder ---
         page.locator(
@@ -179,19 +251,38 @@ def test_resume_library_ui_custom_direction_variant_sync_and_rebind(
         _wait_modal_closed(page)
         wait_for_function(
             page,
-            """() => document.querySelectorAll("[data-resume-direction]").length === 2""",
-            timeout=10000,
+            """() => document.querySelectorAll("[data-resume-direction]").length === 5""",
+            timeout=15000,
         )
         custom = _direction_by_name(api_call, "数据产品经理版")
         custom_id = custom["direction_id"]
         direction_ids.append(custom_id)
 
-        custom_card = page.locator(
-            f'[data-resume-direction="{custom_id}"]'
-        )
-        custom_card.locator(
-            '[data-action="resume-library-direction-up"]'
-        ).click()
+        for _ in range(4):
+            order = [
+                item["direction_id"]
+                for item in api_call("GET", "/api/resume-directions")[
+                    "directions"
+                ]
+            ]
+            if order[0] == custom_id:
+                break
+            expected_position = order.index(custom_id) - 1
+            page.locator(
+                f'[data-resume-direction="{custom_id}"] '
+                '[data-action="resume-library-direction-up"]'
+            ).click()
+            poll_until(
+                lambda position=expected_position: [
+                    item["direction_id"]
+                    for item in api_call(
+                        "GET", "/api/resume-directions"
+                    )["directions"]
+                ].index(custom_id)
+                == position,
+                "direction should move up one step",
+                timeout=10.0,
+            )
         poll_until(
             lambda: api_call("GET", "/api/resume-directions")["directions"][0][
                 "direction_id"
@@ -604,6 +695,12 @@ def test_resume_library_ui_custom_direction_variant_sync_and_rebind(
         if variant_id:
             _raw_request(
                 base_url, "DELETE", f"/api/resume-variants/{variant_id}"
+            )
+        if existing_variant_id:
+            _raw_request(
+                base_url,
+                "DELETE",
+                f"/api/resume-variants/{existing_variant_id}",
             )
         for direction_id in direction_ids:
             _raw_request(
