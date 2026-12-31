@@ -89,6 +89,8 @@ export const STAGE_WEIGHTS = {
 export const state = {
   route: { name: "resume", jobId: null },
   resumes: [],
+  resumeDirections: [],
+  resumeVariants: [],
   jobs: [],
   filters: {
     job_function: "",

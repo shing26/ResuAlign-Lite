@@ -440,6 +440,7 @@ _PATCH_EXPECTED = {
     "generated_at": 9999.5,
     "workbench_job_id": "wj-patch",
     "workbench_resume_id": "wr-patch",
+    "workbench_resume_version": 4,
     "tailor_granularity": "medium",
     "tailor_focus": "skills",
     "custom_prompt": "Keep it concise.",

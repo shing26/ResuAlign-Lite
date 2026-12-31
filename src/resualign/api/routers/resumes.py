@@ -8,15 +8,49 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
 from ...app.context import context
 from ...store_base import resolve_upload_dir
+from ...workspace import ResumeLibraryError
 from ..deps import get_current_user
 from ..schemas import (
     MasterResumeCreateRequest,
     MasterResumeRollbackRequest,
     MasterResumeUpdateRequest,
+    ResumeDirectionCreateRequest,
+    ResumeDirectionOrderRequest,
+    ResumeDirectionUpdateRequest,
     ResumeProfileEditRequest,
+    ResumeVariantCreateRequest,
+    ResumeVariantRebindRequest,
+    ResumeVariantUpdateRequest,
 )
 
 router = APIRouter()
+
+
+def _library_error(exc: ResumeLibraryError):
+    return HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code, "reason": exc.reason},
+    )
+
+
+def _resume_or_404(resume_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    resume = context._resumes.get_master_resume(
+        user["user_id"], resume_id
+    )
+    if resume is None:
+        raise HTTPException(status_code=404, detail="Master resume not found")
+    return resume
+
+
+def _assert_not_variant(resume: dict[str, Any]) -> None:
+    if resume.get("kind") == "variant":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "variant_content_read_only",
+                "reason": "定向版本正文由来源主简历同步生成，不可直接编辑",
+            },
+        )
 
 @router.post('/api/master-resumes', status_code=201)
 def create_master_resume(req: MasterResumeCreateRequest, user: dict[str, Any]=Depends(get_current_user)):
@@ -70,9 +104,14 @@ async def parse_resume_upload(file: UploadFile=File(...), user: dict[str, Any]=D
 # 注意：docstring 是 OpenAPI description 的来源，保持单行与快照一致；
 # 详细口径写在这里而不是 docstring 里。
 @router.get('/api/master-resumes')
-def list_master_resumes(user: dict[str, Any]=Depends(get_current_user)):
-    """Return the current user's master resumes."""
-    resumes = context._resumes.list_master_resumes(user['user_id'])
+def list_master_resumes(
+    user: dict[str, Any]=Depends(get_current_user),
+    include_variants: bool = False,
+):
+    """Return the current user's master resumes (default: canonical only)."""
+    resumes = context._resumes.list_master_resumes(
+        user['user_id'], include_variants=include_variants
+    )
     pinned = context._jobs.pinned_resume_ids(user['user_id'])
     for resume in resumes:
         resume['in_use'] = resume['resume_id'] in pinned
@@ -167,26 +206,313 @@ def edit_resume_profile(
 @router.patch('/api/master-resumes/{resume_id}')
 def update_master_resume(resume_id: str, req: MasterResumeUpdateRequest, user: dict[str, Any]=Depends(get_current_user)):
     """Append a new version to a master resume."""
+    resume = _resume_or_404(resume_id, user)
+    _assert_not_variant(resume)
     try:
-        resume = context._resumes.update_master_resume(user['user_id'], resume_id, req.content)
+        resume = context._resumes.update_master_resume(
+            user['user_id'], resume_id, req.content
+        )
     except context.UserStoreError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if resume is None:
         raise HTTPException(status_code=404, detail='Master resume not found')
+    try:
+        context._resumes_service.sync_after_source_change(
+            user['user_id'], resume_id
+        )
+    except Exception:
+        pass
     return resume
 
 @router.post('/api/master-resumes/{resume_id}/rollback')
 def rollback_master_resume(resume_id: str, req: MasterResumeRollbackRequest, user: dict[str, Any]=Depends(get_current_user)):
     """Point a master resume back at an existing version."""
+    resume = _resume_or_404(resume_id, user)
+    _assert_not_variant(resume)
     resume = context._resumes.rollback_master_resume(user['user_id'], resume_id, req.version)
     if resume is None:
         raise HTTPException(status_code=404, detail='Master resume not found')
+    try:
+        context._resumes_service.sync_after_source_change(
+            user['user_id'], resume_id
+        )
+    except Exception:
+        pass
     return resume
 
 @router.delete('/api/master-resumes/{resume_id}', status_code=204)
 def delete_master_resume(resume_id: str, user: dict[str, Any]=Depends(get_current_user)):
     """Delete a master resume and its version history."""
+    resume = _resume_or_404(resume_id, user)
+    if resume.get("kind") == "variant":
+        # Variant carriers are soft-archived: deleting them must keep the
+        # source resume and the variant version history intact.
+        context._resumes.archive_resume_variant(user['user_id'], resume_id)
+        return None
+    variant_ids = context._resumes.list_variant_ids_for_source(
+        user['user_id'], resume_id
+    )
+    if variant_ids:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "source_in_use",
+                "reason": "该主简历被定向版本引用，请先解绑或归档",
+                "fields": {"variant_ids": variant_ids},
+            },
+        )
     if not context._resumes.delete_master_resume(user['user_id'], resume_id):
         raise HTTPException(status_code=404, detail='Master resume not found')
     return None
+
+
+def _map_resume_library_error(exc: Exception):
+    if isinstance(exc, ResumeLibraryError):
+        raise _library_error(exc) from exc
+    if isinstance(exc, context.UserStoreError):
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    raise exc
+
+
+# ---------------------------------------------------------------------------
+# Resume library: tenant-scoped directions
+# ---------------------------------------------------------------------------
+
+@router.get('/api/resume-directions')
+def list_resume_directions(
+    user: dict[str, Any] = Depends(get_current_user),
+    include_archived: bool = False,
+):
+    """Return the current user's resume directions."""
+    return context._resumes_service.list_resume_directions(
+        user['user_id'], include_archived=include_archived
+    )
+
+
+@router.post('/api/resume-directions', status_code=201)
+def create_resume_direction(
+    req: ResumeDirectionCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Create a customizable resume direction."""
+    try:
+        return context._resumes_service.create_resume_direction(
+            user['user_id'], req.name, req.description
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.put('/api/resume-directions/order')
+def reorder_resume_directions(
+    req: ResumeDirectionOrderRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Persist the full active direction order for this tenant."""
+    try:
+        return context._resumes_service.reorder_resume_directions(
+            user['user_id'], req.direction_ids
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.patch('/api/resume-directions/{direction_id}')
+def update_resume_direction(
+    direction_id: str,
+    req: ResumeDirectionUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Rename, re-describe, or archive/restore one direction."""
+    changes: dict[str, Any] = {}
+    if req.name is not None:
+        changes['name'] = req.name
+    if req.description is not None:
+        changes['description'] = req.description
+    if req.archived is not None:
+        changes['archived'] = req.archived
+    try:
+        return context._resumes_service.update_resume_direction(
+            user['user_id'], direction_id, changes
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.delete('/api/resume-directions/{direction_id}', status_code=204)
+def delete_resume_direction(
+    direction_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Soft-archive a direction; referenced variants stay readable."""
+    try:
+        context._resumes_service.update_resume_direction(
+            user['user_id'], direction_id, {'archived': True}
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Resume library: variants
+# ---------------------------------------------------------------------------
+
+@router.get('/api/resume-variants')
+def list_resume_variants(
+    user: dict[str, Any] = Depends(get_current_user),
+    include_archived: bool = False,
+):
+    """Return the current user's resume variants."""
+    return context._resumes_service.list_resume_variants(
+        user['user_id'], include_archived=include_archived
+    )
+
+
+@router.post('/api/resume-variants', status_code=201)
+def create_resume_variant(
+    req: ResumeVariantCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Create a variant pinned to one explicit source master resume."""
+    try:
+        return context._resumes_service.create_resume_variant(
+            user['user_id'],
+            direction_id=req.direction_id,
+            source_resume_id=req.source_resume_id,
+            name=req.name,
+            selected_projects=(
+                [item.model_dump() for item in req.selected_projects]
+                if req.selected_projects is not None
+                else None
+            ),
+            project_rules=(
+                [item.model_dump() for item in req.project_rules]
+                if req.project_rules is not None
+                else None
+            ),
+            sync_mode=req.sync_mode,
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.get('/api/resume-variants/{variant_id}')
+def get_resume_variant(
+    variant_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Return one variant with available projects and render summary."""
+    try:
+        return context._resumes_service.get_resume_variant_detail(
+            user['user_id'], variant_id
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.patch('/api/resume-variants/{variant_id}')
+def update_resume_variant(
+    variant_id: str,
+    req: ResumeVariantUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Update variant configuration only; body edits are read-only."""
+    changes: dict[str, Any] = {}
+    if req.name is not None:
+        changes['name'] = req.name
+    if req.direction_id is not None:
+        changes['direction_id'] = req.direction_id
+    if req.selected_projects is not None:
+        changes['selected_projects'] = [
+            item.model_dump() for item in req.selected_projects
+        ]
+    if req.project_rules is not None:
+        changes['project_rules'] = [
+            item.model_dump() for item in req.project_rules
+        ]
+    if req.sync_mode is not None:
+        changes['sync_mode'] = req.sync_mode
+    try:
+        return context._resumes_service.update_resume_variant_config(
+            user['user_id'], variant_id, changes
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.post('/api/resume-variants/{variant_id}/sync')
+def sync_resume_variant(
+    variant_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Run a local deterministic sync (idempotent, no LLM)."""
+    try:
+        return context._resumes_service.sync_resume_variant(
+            user['user_id'], variant_id
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.post('/api/resume-variants/{variant_id}/rebind-source')
+def rebind_resume_variant(
+    variant_id: str,
+    req: ResumeVariantRebindRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Explicitly switch the source resume; unmatched keys need review."""
+    try:
+        return context._resumes_service.rebind_resume_variant(
+            user['user_id'], variant_id, req.source_resume_id
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.post('/api/resume-variants/{variant_id}/detach-source')
+def detach_resume_variant(
+    variant_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Detach the source, keeping the last synced content and history."""
+    try:
+        return context._resumes_service.detach_resume_variant(
+            user['user_id'], variant_id
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+
+
+@router.delete('/api/resume-variants/{variant_id}', status_code=204)
+def delete_resume_variant(
+    variant_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Soft-archive a variant; the source resume and history stay intact."""
+    try:
+        archived = context._resumes.archive_resume_variant(
+            user['user_id'], variant_id
+        )
+        if not archived:
+            raise ResumeLibraryError(
+                "variant_not_found", "Variant not found", status_code=404
+            )
+    except Exception as exc:
+        _map_resume_library_error(exc)
+    return None
+
+
+@router.get('/api/master-resumes/{resume_id}/projects')
+def get_resume_projects(
+    resume_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Return deterministic project entries for one master resume."""
+    try:
+        return context._resumes_service.resume_projects_payload(
+            user['user_id'], resume_id
+        )
+    except Exception as exc:
+        _map_resume_library_error(exc)
 

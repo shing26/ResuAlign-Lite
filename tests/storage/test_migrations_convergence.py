@@ -133,6 +133,7 @@ def test_job_library_migrates_legacy_db_and_keeps_data(tmp_path):
     assert job["applied_at"] is None
     assert job["next_step_due_at"] is None
     assert job["interview_stage"] is None
+    assert job["workbench_resume_version"] is None
     # Every historical ALTER recorded exactly once. De-bloat removed the
     # blocker_queue (29), reminder/refresh (31-34, 36, 40, 41) migrations;
     # the surviving set is 1..28 plus {30, 35, 37, 38, 39, 42} (42: last_alignment_error, Phase 3)
@@ -142,7 +143,7 @@ def test_job_library_migrates_legacy_db_and_keeps_data(tmp_path):
     # tables, ADR-0065)、{48} (final draft versions, ADR-0066)、
     # {49} (application fact source, ADR-0067) 与 {50} (rejected diff ids,
     # B8-F skip persistence).
-    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50}
+    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51}
 
 
 def test_upgrade_keeps_historical_alignment_artifacts(tmp_path):
@@ -253,7 +254,8 @@ def test_fresh_job_library_db_records_migrations_as_applied(tmp_path):
         tenant_id="t1", title="Fresh", jd_text="Python backend."
     )
     assert job["alignment_status"] == "idle"
-    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50}
+    assert job["workbench_resume_version"] is None
+    assert _migrated_versions(store) == set(range(1, 29)) | {30, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51}
 
 
 def test_migrated_legacy_db_supports_workbench_columns(tmp_path):
@@ -400,7 +402,101 @@ def test_master_resume_store_migrates_legacy_db(tmp_path):
         store.get_master_resume("t1", "r1")["latest_diagnosis_job_id"]
         == "job-1"
     )
-    assert _migrated_versions(store) == {1, 2, 3, 4}
+    assert _migrated_versions(store) == {1, 2, 3, 4, 5}
+    with store._connect() as conn:
+        tables = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+    assert {"resume_directions", "resume_variants"} <= tables
+
+    direction = store.create_resume_direction("t1", "Legacy Direction")
+    variant = store.create_resume_variant(
+        "t1",
+        direction_id=direction["direction_id"],
+        source_resume_id="r1",
+        title="Legacy Variant",
+        content="Python developer.",
+        selected_projects=[],
+        project_rules=[],
+        sync_mode="auto",
+        source_version=1,
+        source_sha256="legacy",
+    )
+    reopened = MasterResumeStore(db_path=db)
+    assert reopened.get_master_resume("t1", "r1")["content"] == (
+        "Python developer."
+    )
+    assert reopened.get_resume_variant("t1", variant["resume_id"])[
+        "source_resume_id"
+    ] == "r1"
+
+
+def test_master_resume_migration_5_runs_on_v4_database(tmp_path):
+    db = tmp_path / "v4-resume.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript(
+        """
+        CREATE TABLE schema_migrations (
+            store TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL,
+            applied_at REAL NOT NULL,
+            PRIMARY KEY (store, version)
+        );
+        CREATE TABLE master_resumes (
+            resume_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            current_version INTEGER NOT NULL DEFAULT 1,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            latest_diagnosis_job_id TEXT,
+            latest_diagnosis_json TEXT,
+            latest_diagnosis_source_hash TEXT,
+            profile_json TEXT,
+            profile_source_sha256 TEXT,
+            profile_model TEXT
+        );
+        CREATE TABLE resume_versions (
+            version_id TEXT PRIMARY KEY,
+            resume_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE(resume_id, version)
+        );
+        INSERT INTO master_resumes (resume_id, tenant_id, title,
+            current_version, created_at, updated_at)
+        VALUES ('r1', 't1', 'V4 Resume', 1, 1.0, 1.0);
+        INSERT INTO resume_versions (version_id, resume_id, tenant_id,
+            version, content, created_at)
+        VALUES ('v1', 'r1', 't1', 1, 'V4 content.', 1.0);
+        INSERT INTO schema_migrations (store, version, applied_at)
+        VALUES ('MasterResumeStore', 1, 1.0),
+               ('MasterResumeStore', 2, 1.0),
+               ('MasterResumeStore', 3, 1.0),
+               ('MasterResumeStore', 4, 1.0);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = MasterResumeStore(db_path=db)
+    assert store.get_master_resume("t1", "r1")["content"] == "V4 content."
+    assert _migrated_versions(store) == {1, 2, 3, 4, 5}
+    direction = store.create_resume_direction("t1", "Custom")
+    assert direction["name"] == "Custom"
+    with store._connect() as conn:
+        typo_rows = conn.execute(
+            "SELECT COUNT(*) AS count FROM sqlite_master "
+            "WHERE type IN ('table', 'index') "
+            "AND name IN ('resume_variants', "
+            "'uq_resume_variants_active_direction')"
+        ).fetchone()
+    assert typo_rows["count"] == 2
 
 
 def test_job_registry_inherits_shared_store(tmp_path):

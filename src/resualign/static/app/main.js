@@ -57,6 +57,12 @@ import {
   renderResumeCenter,
 } from "./resume-center.js";
 import {
+  resumeLibraryAction,
+  resumeLibrarySourceChanged,
+  submitResumeLibraryDirection,
+  submitResumeLibraryVariant,
+} from "./resume-library.js";
+import {
   closeCommandPanel,
   confirmCommandPanel,
   initializeCommandPanel,
@@ -4111,6 +4117,15 @@ document.addEventListener("click", async (event) => {
   if (focusButton) setSegmented("[data-focus]", focusButton);
   const button = event.target.closest("button[data-action]");
   if (!button) return;
+  if (String(button.dataset.action || "").startsWith("resume-library-")) {
+    try {
+      const changed = await resumeLibraryAction(button, button.dataset.action);
+      if (changed) render();
+    } catch (error) {
+      toast(error.message || "版本库操作失败", "error");
+    }
+    return;
+  }
   const action = actions[button.dataset.action];
   if (!action) return;
   /* B6 fix（2026-10-23）：看板 kebab 菜单里点完动作就收起菜单。否则 <details>
@@ -4167,6 +4182,12 @@ function openBatchPanel() {
 
 document.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.matches("[data-resume-library-source]")) {
+    resumeLibrarySourceChanged(target).catch((error) => {
+      toast(error.message || "项目列表加载失败", "error");
+    });
+    return;
+  }
   if (target.matches("[data-granularity]")) {
     setSegmented("[data-granularity]", target);
   }
@@ -4351,6 +4372,12 @@ async function handleForm(formName, data, form) {
       })();
       break;
     }
+    case "resume-library-direction":
+      if (await submitResumeLibraryDirection(data)) render();
+      break;
+    case "resume-library-variant":
+      if (await submitResumeLibraryVariant(form, data)) render();
+      break;
     case "resume-create":
       await api("/api/master-resumes", {
         method: "POST",
@@ -5155,7 +5182,7 @@ setCanvasRenderHook(async (app) => {
      guard never re-fetched and the panel was stuck on "先到简历中心创建主简历". */
   if (!Array.isArray(resumes) || resumes.length === 0) {
     try {
-      resumes = await api("/api/master-resumes");
+      resumes = await api("/api/master-resumes?include_variants=true");
       state.batchResumes = resumes;
     } catch {
       resumes = [];

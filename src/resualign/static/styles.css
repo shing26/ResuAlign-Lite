@@ -15558,7 +15558,7 @@ select,
 
   .graft-version-library__grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
     gap: var(--space-3);
     margin-top: var(--space-3);
   }
@@ -15602,21 +15602,9 @@ select,
     line-height: var(--lead-snug);
   }
 
-  .graft-version-card.is-current {
-    border-color: var(--accent-line);
-  }
-
   .graft-version-card.is-skeleton {
     border-color: var(--line-faint);
     background: var(--surface-inset);
-  }
-
-  .graft-version-card__rules .graft-skeleton-line {
-    height: var(--space-2);
-    margin-bottom: var(--space-2);
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: var(--surface-1);
   }
 
   .graft-version-card__actions {
@@ -16321,8 +16309,10 @@ select,
   .graft-version-card__meta {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
+    flex-wrap: wrap;
     gap: var(--space-2);
+    overflow-wrap: anywhere;
   }
 
   .graft-version-card__actions {
@@ -17495,6 +17485,10 @@ select,
 
   @media (max-width: 640px) {
     .graft-theme__options {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .graft-version-library__grid {
       grid-template-columns: minmax(0, 1fr);
     }
 

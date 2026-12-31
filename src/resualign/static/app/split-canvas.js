@@ -595,6 +595,7 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
     </div>`;
   const form = $("[data-form='split-align']");
   if (form) {
+    const resumeItems = Array.isArray(resumes) ? resumes : [];
     const resumeSelect = form.querySelector('[name="master_resume_id"]');
     const granularity = form.querySelector('[name="granularity"]');
     const focus = form.querySelector('[name="prompt_focus"]');
@@ -602,21 +603,27 @@ export function renderSplitCanvas(app, session, resumes, jobs = workbenchJobs) {
     else if (resumeSelect && state.route && state.route.resumeId) {
       /* F4: 深链 #/workspace[/<jobId>]?resume=<id> 预选主简历（用户在画布
        * 上手动切换后 previous.resumeId 优先，不再覆盖用户选择）。 */
-      const match = resumes.find(
+      const match = resumeItems.find(
         (item) => item.resume_id === state.route.resumeId,
       );
       if (match) resumeSelect.value = match.resume_id;
     } else if (resumeSelect) {
-      let preferredResumeId = "";
-      try {
-        preferredResumeId = String(
-          localStorage.getItem("resualign.currentResumeId") || "",
-        );
-      } catch {
-        preferredResumeId = "";
-      }
-      if (resumes.some((item) => item.resume_id === preferredResumeId)) {
-        resumeSelect.value = preferredResumeId;
+      const pinnedResumeId =
+        (session && session.job && session.job.workbench_resume_id) || "";
+      if (resumeItems.some((item) => item.resume_id === pinnedResumeId)) {
+        resumeSelect.value = pinnedResumeId;
+      } else {
+        let preferredResumeId = "";
+        try {
+          preferredResumeId = String(
+            localStorage.getItem("resualign.currentResumeId") || "",
+          );
+        } catch {
+          preferredResumeId = "";
+        }
+        if (resumeItems.some((item) => item.resume_id === preferredResumeId)) {
+          resumeSelect.value = preferredResumeId;
+        }
       }
     }
     if (previous.granularity && granularity) granularity.value = previous.granularity;
@@ -1333,7 +1340,7 @@ export async function renderOptimizerCanvas(app, jobId) {
       toast("已自动打开最近岗位，可在工作台右上角切换", "info");
       return renderOptimizerCanvas(app, targetId);
     }
-    const resumes = await api("/api/master-resumes");
+    const resumes = await api("/api/master-resumes?include_variants=true");
     state.wbResumes = resumes;
     app.innerHTML = `
       <div class="page-header page-header--workspace"><div><h2>单岗位工作台</h2>
@@ -1397,7 +1404,7 @@ export async function renderOptimizerCanvas(app, jobId) {
   activeSessionUrl = session.meta && session.meta.event_url;
   activeJobId = (session.job && session.job.job_id) || jobId;
   state.wbJob = session.job || state.wbJob;
-  const resumes = await api("/api/master-resumes");
+  const resumes = await api("/api/master-resumes?include_variants=true");
   state.wbResumes = resumes;
   renderSplitCanvas(app, session, resumes, workbenchJobs);
   const terminalAlignment = isTerminalAlignment(session);
@@ -1565,7 +1572,7 @@ async function pollSessionFallback(sessionId) {
     activeSession = updated;
     const app = $("#app-router-view");
     if (app && activeSession.session_id === sessionId) {
-      const resumes = await api("/api/master-resumes");
+      const resumes = await api("/api/master-resumes?include_variants=true");
       renderSplitCanvas(app, activeSession, resumes, workbenchJobs);
     }
   } catch {
@@ -1671,7 +1678,7 @@ function handleEvent(eventName, data) {
   }
   const app = $("#app-router-view");
   if (app) {
-    api("/api/master-resumes")
+    api("/api/master-resumes?include_variants=true")
       .then((resumes) =>
         renderSplitCanvas(app, activeSession, resumes, workbenchJobs),
       )
@@ -1785,7 +1792,7 @@ async function rerenderActiveCanvas() {
   if (!app) return;
   let resumes = [];
   try {
-    resumes = await api("/api/master-resumes");
+    resumes = await api("/api/master-resumes?include_variants=true");
   } catch {
     /* keep the empty list; the canvas still renders */
   }
@@ -1884,7 +1891,7 @@ export async function startAlignmentRun(jobId, resumeId, granularity, focus, run
     };
     const app = $("#app-router-view");
     if (app) {
-      const resumes = await api("/api/master-resumes");
+      const resumes = await api("/api/master-resumes?include_variants=true");
       renderSplitCanvas(app, activeSession, resumes, workbenchJobs);
     }
   }
@@ -1910,7 +1917,7 @@ export async function markAlignmentBlocked(message) {
   const app = $("#app-router-view");
   if (app) {
     try {
-      const resumes = await api("/api/master-resumes");
+      const resumes = await api("/api/master-resumes?include_variants=true");
       renderSplitCanvas(app, activeSession, resumes, workbenchJobs);
     } catch {
       /* 渲染失败不影响 toast 提示本身 */
@@ -1977,7 +1984,7 @@ export async function retryWorkbenchAnalysis(session = activeSession, options = 
       const app = $("#app-router-view");
       if (app) {
         try {
-          const resumes = await api("/api/master-resumes");
+          const resumes = await api("/api/master-resumes?include_variants=true");
           renderSplitCanvas(app, target, resumes, workbenchJobs);
         } catch {
           /* 状态已回写为 queued；SSE/轮询会继续把失败横幅换掉 */
@@ -2049,14 +2056,14 @@ async function pollAlignmentJob() {
           const session = await loadSession(reloadTarget);
           if (session) activeSession = session;
           activeJobId = (session.job && session.job.job_id) || activeJobId;
-          const resumes = await api("/api/master-resumes");
+          const resumes = await api("/api/master-resumes?include_variants=true");
           renderSplitCanvas(app, activeSession, resumes, workbenchJobs);
           toast("对齐分析完成", "success");
         } else {
           renderSplitCanvas(
             app,
             activeSession,
-            await api("/api/master-resumes"),
+            await api("/api/master-resumes?include_variants=true"),
             workbenchJobs,
           );
           toast(

@@ -40,8 +40,10 @@
 | 预匹配词法信号 / 简历×岗位排序 | [0064](docs/adr/0064-prematch-lexical-signals.md) · [0065](docs/adr/0065-resume-job-ranking.md) |
 | 定稿版本化 / 投递主线 | [0066](docs/adr/0066-final-draft-versioning.md) · [0067](docs/adr/0067-job-application-spine.md) |
 | 秋招期打磨冻结与投递就绪 | [0068](docs/adr/0068-application-freeze-and-readiness-criteria.md) |
+| 岗位工作台 / 列表摘要 / 简历策略 | [0069](docs/adr/0069-unified-jobs-workspace.md) · [0070](docs/adr/0070-job-list-summary-projection.md) · [0071](docs/adr/0071-resume-strategy.md) |
+| 简历中心版本库（自定义方向 + 主简历同步） | [0073](docs/adr/0073-resume-library.md) |
 
-> 全量决策见 `docs/adr/`（编号 0001–0068；**0029 有意缺号**，见 ADR-0036）。
+> 全量决策见 `docs/adr/`（编号 0001–0073；**0029 有意缺号**，见 ADR-0036）。
 > 历史轨迹见 [`CHANGELOG.md`](CHANGELOG.md)，交付状态见 [`docs/STATUS.md`](docs/STATUS.md)。
 
 ---
@@ -57,6 +59,32 @@ JD 的结构化萃取：必会/加分技能、软技能、业务场景、年限�
 **Master Resume**
 候选人的完整未裁剪简历，一切对齐版本的唯一事实源。
 _Avoid_: 模板简历、多份主简历并行
+
+**Resume Library / 版本库**
+简历中心里按岗位方向组织的定向版本集合；方向与版本配置持久化在
+`MasterResumeStore` 同库，正文复用 `master_resumes` / `resume_versions`，
+不改变主简历的唯一事实源地位。见 ADR-0073。
+
+**Resume Direction / 岗位方向**
+租户自定义的投递方向（名称、说明、排序、归档），不再写死四类；四个旧方向
+只是前端可选模板。租户内活跃方向名按 trim + NFKC + casefold 归一唯一，
+每个方向最多 1 个活跃定向版本。
+
+**Resume Variant / 定向版本**
+绑定一份显式来源主简历的同步投影：项目按选择顺序重排原文，规则（最多 3
+条）只作配置展示，正文只读；与 Final Draft 版本表、ADR-0065 候选集和
+ADR-0071 方向词表相互独立。
+_Avoid_: 把定向版本当作可手改正文的主简历、把规则当事实许可
+
+**Source Resume / `source_resume_id`**
+定向版本显式绑定的同租户 canonical 主简历；禁止 variant→variant 链接，
+不得使用「当前主简历」或 `in_use` 推断。来源删除、解绑与重绑均有显式
+API，解绑后状态为 `source_missing`。
+
+**Variant Sync State**
+定向版本同步状态：`current`（已同步）、`stale`（源已更新，等待手动同步）、
+`needs_review`（项目键未匹配，保留旧内容）、`source_missing`（无来源）、
+`error`（同步失败，保留上一成功版本）。同步是本地确定性操作，不调用 LLM。
 
 **Resume**
 以 PDF / DOCX / 纯文本提交的简历文件，系统抽取纯文本供 LLM 分析。

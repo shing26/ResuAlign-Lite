@@ -58,7 +58,16 @@
     "/api/capture/{capture_id}",
     "/api/capture/{capture_id}/analyze",
     "/api/capture/{capture_id}/confirm",
-    "/api/capture/{capture_id}/cancel"
+    "/api/capture/{capture_id}/cancel",
+    "/api/resume-directions",
+    "/api/resume-directions/order",
+    "/api/resume-directions/{direction_id}",
+    "/api/resume-variants",
+    "/api/resume-variants/{variant_id}",
+    "/api/resume-variants/{variant_id}/sync",
+    "/api/resume-variants/{variant_id}/rebind-source",
+    "/api/resume-variants/{variant_id}/detach-source",
+    "/api/master-resumes/{resume_id}/projects"
   ],
   "operations": [],
   "schemas": [
@@ -114,7 +123,15 @@
     "FinalDraftRollbackRequest",
     "JobApplicationCreateRequest",
     "JobApplicationOutcomeRequest",
-    "AdvanceCounts"
+    "AdvanceCounts",
+    "ResumeDirectionCreateRequest",
+    "ResumeDirectionUpdateRequest",
+    "ResumeDirectionOrderRequest",
+    "VariantProjectSelection",
+    "VariantProjectRule",
+    "ResumeVariantCreateRequest",
+    "ResumeVariantUpdateRequest",
+    "ResumeVariantRebindRequest"
   ],
   "sse_events": [
     "job.stage",
