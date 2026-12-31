@@ -165,4 +165,19 @@ git status --short
   预设开关、修订历史/方向版本文案、策略预设与默认开启。
 - 第四批（本提交）：ADR-0074、CONTEXT/README、OpenAPI current + incremental manifest、
   契约测试、migration 收敛测试、E2E（三张 1280×800 截图）与计划收尾。
-- 状态：10 类测试与本地门禁已跑；待 push 分支、开 PR、发 worker_done。
+- 状态：10 类测试与本地门禁已跑；PR #250 已开（HEAD `05908a56`）。
+
+### r1 整改断点（独立验证 FAIL @ `05908a56`）
+
+- `60e9dd0`：P0-5 详情视图未分类徽标；P1-7 API 错误原因「定向版本」→「方向
+  版本」；对应 API 断言与 E2E 文案。
+- `680ee22`：P0-3 模板选择器一次创建四张方向卡（`resume-library-templates-apply`），
+  拒绝/关闭不留卡、既有方向与归属不覆盖；P1-4 移除前端硬编码模板列表，模板
+  只读后端 catalog（失败走显式提示）；测试类 2 的 RAG 大小写不敏感匹配；前端
+  单测与 E2E 补齐测试类 4。
+- 第五批（P1-1）：三个预设接入真实同步/渲染行为——`dual_three_project` 约束
+  跨分区选择（≤2 分区、每区 ≤3），`reorder_keeps_content=false` 返回来源原文，
+  `order_is_narrative=false` 同区按来源原始顺序；`max_three_projects` 由 false
+  改回 true 时若已有 4+ 项目返回 422 `invalid_project_selection`；预设变更触发
+  auto 重新同步 / manual·paused 标记 stale。测试类 2/3/5 缺口补齐。
+- 未扩 Allowed paths、未新增迁移（仅使用已批准的 migration 6）。

@@ -31,7 +31,14 @@ ADR-0073 已把固定四类方向换成租户自定义方向，但仍有几处�
    `order_is_narrative` 缺省为 `true`（个人预设默认保留、可关闭）；写入只
    接受 JSON 布尔，读取时非法值按默认开启处理。预设随 variant 的
    `tenant_id` 隔离，不新增索引或唯一约束。关闭 `max_three_projects` 后
-   该版本可选超过 3 个项目；开启时仍以 3 为上限。
+   该版本可选超过 3 个项目；开启时仍以 3 为上限，把已有 4+ 项目的版本由
+   `false` 改回 `true` 会在 PATCH 返回 422 `invalid_project_selection`（不
+   静默截断）。`dual_three_project` 约束跨项目分区的选择：最多两个分区、
+   每分区最多 3 项（只在单一分区内选择时由 `max_three_projects` 约束）；
+   关闭后取消分区/每区上限。`reorder_keeps_content` 关闭时同步渲染返回
+   主简历原文，不重排也不裁剪项目；`order_is_narrative` 关闭时同一分区内
+   按来源原始顺序输出，而非 `selected_projects` 的显式顺序。预设变更会
+   触发 auto 版本重新同步，manual/paused 版本标记 `stale`。
 4. **项目列表不截断**：版本编辑弹窗列出全部可继承项目，支持勾选与显式编号
    排序；卡片展示全部已选项目标题，不再只显示计数或隐藏列表。项目要点仍
    最多 3 条，只作配置展示。
