@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .engine.llm import _structured_or_json
 from .engine.role_router import call_with_role, resolve_config_for_role
@@ -49,6 +49,16 @@ DIRECTION_VOCABULARY: tuple[str, ...] = (
     "其他",
 )
 
+# Optional one-click starting templates for the resume library. Kept next to
+# the vocabulary so the version library and the strategy layer read the same
+# catalog instead of maintaining two independent lists.
+DIRECTION_TEMPLATES: tuple[dict[str, str], ...] = (
+    {"key": "ai", "name": "AI 应用开发版", "hint": "面向 AI 应用与 Agent 工程岗位"},
+    {"key": "backend", "name": "后端全栈版", "hint": "面向服务端与全栈工程岗位"},
+    {"key": "agent", "name": "Agent·RAG 版", "hint": "面向检索增强与智能体岗位"},
+    {"key": "java", "name": "Java 版", "hint": "面向 Java 服务端岗位"},
+)
+
 # Matching fragments for each vocabulary term (space-insensitive). These are
 # only for normalization; the LLM is instructed to emit exact vocabulary terms.
 _DIRECTION_ALIASES: dict[str, tuple[str, ...]] = {
@@ -64,7 +74,7 @@ _DIRECTION_ALIASES: dict[str, tuple[str, ...]] = {
 
 _COMPLEXITY_CHOICES = ("single", "composite")
 _WEIGHT_CHOICES = ("primary", "secondary")
-_PROJECT_COUNT_CHOICES = (2, 3)
+_PROJECT_COUNT_CHOICES = (1, 2, 3, 4, 5)
 _CONFIDENCE_CHOICES = ("high", "medium", "low")
 _GENERIC_RATIONALE = "根据岗位方向与主简历给出底稿与项目组织建议。"
 
@@ -80,20 +90,33 @@ _CROSS_DIRECTION_PHRASES = (
 )
 
 # Keyword rules for the deterministic degrade path (classification result +
-# keyword scan). Priority order: the first vocabulary term found verbatim in
-# the JD wins; falls back to the classifier's job_function when nothing hits.
-_KEYWORD_DIRECTION_ORDER: tuple[str, ...] = (
-    "AI 应用",
-    "Agent",
-    "Java",
-    "Python",
-    "前端",
-    "全栈",
-    "测试开发",
-    "测试",
-    "数据",
-    "产品",
-)
+# keyword scan). Title and duty wording outranks generic skill mentions, so a
+# test-development JD that also mentions Python is still test development.
+_DIRECTION_TERMS: dict[str, tuple[str, ...]] = {
+    "AI 应用/Agent": (
+        "ai 应用",
+        "ai应用",
+        "agent",
+        "大模型",
+        "llm",
+        "rag",
+        "对话式",
+    ),
+    "Java 后端": ("java", "spring boot", "spring"),
+    "Python 后端": ("python", "django", "flask", "fastapi"),
+    "前端/全栈": ("前端", "全栈", "react", "vue", "typescript"),
+    "测试开发": (
+        "测试开发",
+        "自动化测试",
+        "测试工程师",
+        "软件测试",
+        "测试用例",
+        "质量保障",
+        "qa",
+    ),
+    "数据": ("数据分析", "数据工程", "数据科学", "数据开发"),
+    "产品": ("产品经理", "产品设计", "产品运营"),
+}
 
 _RESUME_CONTENT_CAP = 6000
 _MAX_RESUMES = 8
@@ -118,19 +141,25 @@ def _space_insensitive(text: str) -> str:
     return re.sub(r"\s+", "", text or "").lower()
 
 
-def normalize_direction(value: str | None) -> str:
-    """Map a raw direction name onto the fixed vocabulary.
+def normalize_direction(
+    value: str | None, extra_vocabulary: Sequence[str] | None = None
+) -> str:
+    """Map a raw direction name onto the vocabulary.
 
     Exact vocabulary match first (space-insensitive, case-insensitive), then
     the fixed alias fragments in vocabulary order; anything else becomes
-    "其他". The module never returns a direction that is not in
-    ``DIRECTION_VOCABULARY``.
+    "其他". ``extra_vocabulary`` carries tenant-defined direction labels so
+    the version library and the strategy layer share one extendable catalog.
     """
     raw = _space_insensitive(str(value or ""))
     if not raw:
         return "其他"
-    for term in DIRECTION_VOCABULARY:
+    extras = [str(item).strip() for item in (extra_vocabulary or ()) if str(item).strip()]
+    for term in [*extras, *DIRECTION_VOCABULARY]:
         if _space_insensitive(term) == raw:
+            return term
+    for term in extras:
+        if _space_insensitive(term) in raw:
             return term
     for term in DIRECTION_VOCABULARY:
         for alias in _DIRECTION_ALIASES.get(term, ()):
@@ -227,7 +256,11 @@ def project_titles(content: str) -> list[str]:
     return titles
 
 
-def _cache_content(jd_text: str, resumes: list[dict[str, Any]]) -> str:
+def _cache_content(
+    jd_text: str,
+    resumes: list[dict[str, Any]],
+    extra_vocabulary: Sequence[str] | None = None,
+) -> str:
     """Composite cache content: JD body + the master-resume collection.
 
     Any change to the JD text or to any master resume (title/content) changes
@@ -243,8 +276,15 @@ def _cache_content(jd_text: str, resumes: list[dict[str, Any]]) -> str:
         }
         for resume in resumes
     ]
-    return jd_text + "\n<<RESUMES>>\n" + json.dumps(
-        collection, ensure_ascii=False, sort_keys=True
+    vocabulary = sorted(
+        {str(item).strip() for item in (extra_vocabulary or ()) if str(item).strip()}
+    )
+    return (
+        jd_text
+        + "\n<<RESUMES>>\n"
+        + json.dumps(collection, ensure_ascii=False, sort_keys=True)
+        + "\n<<DIRECTIONS>>\n"
+        + json.dumps(vocabulary, ensure_ascii=False)
     )
 
 
@@ -267,6 +307,7 @@ def _user_message(
     profile_dict: dict[str, Any] | None,
     classification: dict[str, Any] | None,
     resumes: list[dict[str, Any]],
+    extra_vocabulary: Sequence[str] | None = None,
 ) -> str:
     classification = classification or {}
     resume_lines = []
@@ -277,6 +318,11 @@ def _user_message(
             f"  标题: {resume.get('title') or ''}\n"
             f"  内容:\n{content}"
         )
+    vocabulary = [*DIRECTION_VOCABULARY]
+    for item in extra_vocabulary or ():
+        name = str(item).strip()
+        if name and name not in vocabulary:
+            vocabulary.append(name)
     return (
         "## 岗位 JD 原文\n"
         f"{jd_text}\n\n"
@@ -286,6 +332,8 @@ def _user_message(
         f"职能: {classification.get('job_function') or '未知'}；"
         f"级别: {classification.get('seniority') or '未知'}；"
         f"技术标签: {'、'.join(str(t) for t in classification.get('tech_tags') or []) or '无'}\n\n"
+        "## 方向词表（基础 + 本租户自定义）\n"
+        f"{'、'.join(vocabulary)}\n\n"
         "## 本账号主简历列表（标题与内容，只读）\n"
         + ("\n".join(resume_lines) if resume_lines else "（无主简历）")
     )
@@ -338,6 +386,7 @@ def _validate_and_normalize(
     raw: dict[str, Any],
     jd_text: str,
     resumes: list[dict[str, Any]],
+    extra_vocabulary: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Apply the fixed decision rules to the LLM output.
 
@@ -367,7 +416,9 @@ def _validate_and_normalize(
             evidence = _verbatim_evidence(item.get("evidence"), jd_text)
             if len(evidence) < len(raw_evidence):
                 degraded = True
-            direction = normalize_direction(str(item.get("direction") or ""))
+            direction = normalize_direction(
+                str(item.get("direction") or ""), extra_vocabulary
+            )
             if not evidence:
                 degraded = True
                 continue
@@ -436,7 +487,7 @@ def _validate_and_normalize(
                     {
                         "project": project,
                         "direction": normalize_direction(
-                            str(item.get("direction") or "")
+                            str(item.get("direction") or ""), extra_vocabulary
                         ),
                         "reason": str(item.get("reason") or "").strip(),
                     }
@@ -493,60 +544,44 @@ def _validate_and_normalize(
         if note not in risks:
             risks.append(note)
 
-    # 9. project-count rules by FINAL complexity (contract §1): single -> 2;
-    #    composite -> 3, or 2 only when the coverage spans both the primary
-    #    and secondary directions and the rationale explicitly explains why
-    #    two projects suffice.
-    if complexity == "single":
-        if project_count != 2:
-            if raw_project_count in _PROJECT_COUNT_CHOICES:
-                note = (
-                    "单一方向应推荐 2 个项目深写，"
-                    f"已将 {raw_project_count} 个项目校正为 2 个。"
-                )
-            else:
-                note = (
-                    "单一方向应推荐 2 个项目深写，"
-                    "已按 2 个项目给出保守建议。"
-                )
-            project_count = 2
-            degraded = True
-            if note not in risks:
-                risks.append(note)
-    else:
-        if project_count not in _PROJECT_COUNT_CHOICES:
-            note = "复合方向的项目数无效，已按 3 个项目给出保守建议。"
-            project_count = 3
-            degraded = True
-            if note not in risks:
-                risks.append(note)
-        elif project_count == 2:
-            primary_dirs = {
-                d["direction"] for d in directions if d["weight"] == "primary"
-            }
-            secondary_dirs = {
-                d["direction"] for d in directions if d["weight"] == "secondary"
-            }
-            covered_dirs = {item["direction"] for item in coverage}
-            covers_both = bool(covered_dirs & primary_dirs) and bool(
-                covered_dirs & secondary_dirs
+    # 9. project count accepts 1-5. 2 and 3 remain suggestions, not hard
+    #    rejection: keep the model's 1-5 value and only note when a
+    #    composite recommendation of 2 lacks coverage/rationale support.
+    if project_count not in _PROJECT_COUNT_CHOICES:
+        fallback_count = 2 if complexity == "single" else 3
+        note = (
+            "推荐项目数须为 1–5，"
+            f"已按 {fallback_count} 个项目给出保守建议。"
+        )
+        project_count = fallback_count
+        degraded = True
+        if note not in risks:
+            risks.append(note)
+    elif complexity == "composite" and project_count == 2:
+        primary_dirs = {
+            d["direction"] for d in directions if d["weight"] == "primary"
+        }
+        secondary_dirs = {
+            d["direction"] for d in directions if d["weight"] == "secondary"
+        }
+        covered_dirs = {item["direction"] for item in coverage}
+        covers_both = bool(covered_dirs & primary_dirs) and bool(
+            covered_dirs & secondary_dirs
+        )
+        explains_two = _rationale_explains_two_projects(raw_rationale)
+        if not covers_both or not explains_two:
+            missing: list[str] = []
+            if not covers_both:
+                missing.append("项目覆盖未同时覆盖主方向与次方向")
+            if not explains_two:
+                missing.append("未在理由中说明为何选双项目")
+            note = (
+                "复合方向推荐 2 个项目时建议同时覆盖双方向并说明理由（"
+                + "；".join(missing)
+                + "）；已保留 2 个项目建议，供人工确认。"
             )
-            explains_two = _rationale_explains_two_projects(raw_rationale)
-            if not (covers_both and explains_two):
-                missing: list[str] = []
-                if not covers_both:
-                    missing.append("项目覆盖未同时覆盖主方向与次方向")
-                if not explains_two:
-                    missing.append("未在理由中说明为何选双项目")
-                note = (
-                    "复合方向推荐 2 个项目需同时满足双方向覆盖与明确理由（"
-                    + "；".join(missing)
-                    + "），已校正为 3 个项目。"
-                )
-                project_count = 3
-                degraded = True
-                if note not in risks:
-                    risks.append(note)
+            if note not in risks:
+                risks.append(note)
 
     # Recommended-master explanation when empty.
     if no_project_titles:
@@ -576,26 +611,97 @@ def _validate_and_normalize(
 # --------------------------------------------------------------------------- #
 # LLM path and deterministic degrade
 # --------------------------------------------------------------------------- #
-def _keyword_direction(
-    jd_text: str, classification: dict[str, Any] | None
-) -> tuple[str, list[str]]:
-    """Keyword rule for the degrade path: first vocabulary hit wins."""
-    lowered = jd_text.lower()
-    for term in _KEYWORD_DIRECTION_ORDER:
-        term_lower = term.lower()
-        if term_lower in lowered:
-            index = lowered.find(term_lower)
-            start = index
-            phrase = jd_text[start : start + len(term)]
-            if term in jd_text:
-                phrase = term
-            return normalize_direction(term), [phrase] if phrase.strip() else []
+def _jd_title(jd_text: str) -> str:
+    """Return the JD's title line (common Chinese/English prefixes first)."""
+    lines = [line.strip() for line in (jd_text or "").splitlines() if line.strip()]
+    for line in lines[:4]:
+        match = re.match(
+            r"^(?:职位|岗位|职位名称|岗位名称|title|job\s*title)\s*[:：]\s*(.+)$",
+            line,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group(1)
+    return lines[0] if lines else ""
+
+
+def _jd_duties(jd_text: str) -> str:
+    """Sentences/lines that describe duties, which outrank skill lists."""
+    picked: list[str] = []
+    for line in (jd_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(
+            keyword in stripped
+            for keyword in ("负责", "职责", "工作内容", "日常工作", "参与", "负责")
+        ):
+            picked.append(stripped)
+    return "\n".join(picked)
+
+
+def _direction_scores(jd_text: str) -> dict[str, int]:
+    title = _jd_title(jd_text)
+    duties = _jd_duties(jd_text)
+    full = jd_text or ""
+    title_lower = title.lower()
+    duties_lower = duties.lower()
+    full_lower = full.lower()
+    scores: dict[str, int] = {}
+    for direction, terms in _DIRECTION_TERMS.items():
+        score = 0
+        for term in terms:
+            needle = term.lower()
+            if needle in title_lower:
+                score += 3
+            if needle in duties_lower:
+                score += 2
+            if needle in full_lower:
+                score += 1
+        if score:
+            scores[direction] = score
+    return scores
+
+
+def _direction_evidence(jd_text: str, direction: str) -> list[str]:
+    lowered = (jd_text or "").lower()
+    for term in _DIRECTION_TERMS.get(direction, ()):
+        index = lowered.find(term.lower())
+        if index >= 0:
+            phrase = jd_text[index : index + len(term)]
+            if phrase.strip():
+                return [phrase]
+    return []
+
+
+def _keyword_directions(
+    jd_text: str,
+    classification: dict[str, Any] | None,
+    extra_vocabulary: Sequence[str] | None = None,
+) -> tuple[list[tuple[str, list[str]]], bool]:
+    """Score title/duties above skill mentions; ties stay explicit.
+
+    Returns ``(candidates, tied)`` where each candidate is
+    ``(direction, evidence)``. ``tied=True`` means the deterministic signal is
+    insufficient or top candidates share the same score, so the fallback must
+    surface every tied candidate with low confidence instead of guessing.
+    """
+    scores = _direction_scores(jd_text)
     job_function = str((classification or {}).get("job_function") or "")
     if job_function:
-        direction = normalize_direction(job_function)
+        direction = normalize_direction(job_function, extra_vocabulary)
         if direction != "其他":
-            return direction, []
-    return "其他", []
+            scores[direction] = scores.get(direction, 0) + 1
+    if not scores:
+        return [("其他", [])], True
+    top_score = max(scores.values())
+    top = [name for name, score in scores.items() if score == top_score]
+    tied = len(top) > 1 or top_score <= 1
+    if tied:
+        # Keep only the strongest tied candidates; a weak single hit still
+        # stays low-confidence with its explicit risk note.
+        top = sorted(top, key=lambda name: (-scores[name], name))
+    return [(name, _direction_evidence(jd_text, name)) for name in top], tied
 
 
 def degraded_fallback(
@@ -603,6 +709,7 @@ def degraded_fallback(
     classification: dict[str, Any] | None,
     resumes: list[dict[str, Any]],
     reason: str,
+    extra_vocabulary: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Conservative advice when the LLM cannot be used (never blocks).
 
@@ -610,12 +717,31 @@ def degraded_fallback(
     empty, ``degraded=true``. The direction comes from the classification
     result plus a keyword scan of the JD.
     """
-    direction, evidence = _keyword_direction(jd_text, classification)
+    candidates, tied = _keyword_directions(
+        jd_text, classification, extra_vocabulary
+    )
+    directions = [
+        {
+            "direction": direction,
+            "weight": "primary" if index == 0 else "secondary",
+            "evidence": evidence,
+        }
+        for index, (direction, evidence) in enumerate(candidates)
+    ]
+    risks = [reason or "模型暂不可用，建议人工核对方向判断与底稿选择。"]
+    if tied:
+        labels = "、".join(direction for direction, _ in candidates)
+        if len(candidates) > 1:
+            risks.append(
+                f"方向证据不足，并列候选：{labels}；请人工确认方向与底稿。"
+            )
+        else:
+            risks.append(
+                f"方向证据不足（{labels}），仅作低置信度参考；请人工确认方向与底稿。"
+            )
     return {
         "complexity": "single",
-        "direction_composition": [
-            {"direction": direction, "weight": "primary", "evidence": evidence}
-        ],
+        "direction_composition": directions,
         "recommended_project_count": 2,
         "recommended_master_resume_id": "",
         "recommended_master_resume_title": "",
@@ -626,7 +752,7 @@ def degraded_fallback(
         "intent_line_suggestion": "",
         "skill_order_suggestion": [],
         "rationale": "模型暂不可用，按保守规则给出建议：单一方向、2 个项目深写。",
-        "risks": [reason or "模型暂不可用，建议人工核对方向判断与底稿选择。"],
+        "risks": risks,
         "confidence": "low",
         "degraded": True,
     }
@@ -641,6 +767,7 @@ def _strategy_llm(
     resumes: list[dict[str, Any]],
     cache: Any,
     tenant: str,
+    extra_vocabulary: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Run the strategy LLM call (role-routed) with cache read/write.
 
@@ -649,7 +776,7 @@ def _strategy_llm(
     override.
     """
     resolved_model = str(getattr(client, "model", "") or "default")
-    cache_key = _cache_content(jd_text, resumes)
+    cache_key = _cache_content(jd_text, resumes, extra_vocabulary)
     if cache is not None:
         cached = cache.get(tenant, resolved_model, STRATEGY_PROMPT_VERSION, cache_key)
         if cached is not None:
@@ -659,10 +786,14 @@ def _strategy_llm(
     raw = _structured_or_json(
         client,
         STRATEGY_PROMPT,
-        _user_message(jd_text, profile_dict, classification, resumes),
+        _user_message(
+            jd_text, profile_dict, classification, resumes, extra_vocabulary
+        ),
         ResumeStrategySchema,
     )
-    strategy = _validate_and_normalize(raw, jd_text, resumes)
+    strategy = _validate_and_normalize(
+        raw, jd_text, resumes, extra_vocabulary
+    )
     strategy["prompt_version"] = STRATEGY_PROMPT_VERSION
     strategy["cache_hit"] = False
     if cache is not None:
@@ -679,6 +810,7 @@ def build_resume_strategy(
     node_store: Any = None,
     cache: Any = None,
     reserve_quota: Callable[[], None] | None = None,
+    extra_vocabulary: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Produce a resume strategy for one job (read-only).
 
@@ -697,14 +829,20 @@ def build_resume_strategy(
     classification = classification or {}
     if not jd_text or not resumes:
         reason = "缺少 JD 正文" if not jd_text else "本账号还没有主简历"
-        return degraded_fallback(jd_text, classification, resumes, reason)
+        return degraded_fallback(
+            jd_text, classification, resumes, reason, extra_vocabulary
+        )
     if node_store is None:
         return degraded_fallback(
-            jd_text, classification, resumes, "没有可用的模型节点"
+            jd_text,
+            classification,
+            resumes,
+            "没有可用的模型节点",
+            extra_vocabulary,
         )
 
     resolved_model = _resolved_role_model(node_store, tenant_id)
-    cache_key = _cache_content(jd_text, resumes)
+    cache_key = _cache_content(jd_text, resumes, extra_vocabulary)
     if cache is not None and resolved_model:
         cached = cache.get(
             tenant_id, resolved_model, STRATEGY_PROMPT_VERSION, cache_key
@@ -731,13 +869,18 @@ def build_resume_strategy(
                     "resumes": resumes,
                     "cache": cache,
                     "tenant": tenant_id,
+                    "extra_vocabulary": extra_vocabulary,
                 },
             )
         return result
     except Exception as exc:  # noqa: BLE001 - degrade, never block
         logger.warning("resume strategy LLM failed for %s: %s", tenant_id, exc)
         return degraded_fallback(
-            jd_text, classification, resumes, "模型调用失败，已降级为保守建议"
+            jd_text,
+            classification,
+            resumes,
+            "模型调用失败，已降级为保守建议",
+            extra_vocabulary,
         )
 
 
@@ -750,7 +893,7 @@ STRATEGY_PROMPT = """PROMPT_VERSION: strategy/v1
 
 - complexity：只能是 "single"（单一方向）或 "composite"（复合方向）
 - direction_composition：数组，每项 {direction, weight, evidence}；direction 必须逐字取自方向词表；weight 只能是 "primary"/"secondary"；evidence 为 JD 原文逐字短语 1-3 条，必须能在 JD 原文中找到，不得改写、不得翻译
-- recommended_project_count：只能 2 或 3
+- recommended_project_count：1–5 的整数；2（单一方向深写）与 3（复合方向组织）只是建议，不是硬性要求
 - recommended_master_resume_id：输入中某份主简历的 resume_id 逐字；没有合适母版时为 null
 - recommended_master_resume_title：所选主简历的标题逐字
 - project_coverage：数组，每项 {project, direction, reason}；project 必须逐字取自所选母版原文中的项目/章节标题，不得编造；direction 来自方向词表；reason 一句话理由
@@ -760,13 +903,12 @@ STRATEGY_PROMPT = """PROMPT_VERSION: strategy/v1
 - risks：数组，覆盖缺口或不确定项
 - confidence：只能是 "high"/"medium"/"low"
 
-## 方向词表 v1（固定，词表外方向归「其他」，不得自造新词）
+## 方向词表（基础词表 + 输入中的本租户自定义方向；词表外归「其他」，不得自造新词）
 AI 应用/Agent、Java 后端、Python 后端、前端/全栈、测试开发、数据、产品、其他
 
 ## 判定规则（写死，不得自由发挥）
 1. 默认偏单一方向；判复合必须有证据：次方向至少 2 条独立的 JD 信号，或 JD 明确要求跨方向职责；证据不足判单一且 confidence=low 并在 risks 说明。
-2. 单一方向 → 推荐 2 个项目深写。
-3. 复合方向 → 推荐 3 个项目，或 2 个项目各覆盖一个方向（rationale 必须说明为什么）。
+2. 单一方向通常建议 2 个项目深写；复合方向通常建议 3 个项目，或 2 个项目各覆盖一个方向（rationale 建议说明为什么）。项目数可在 1–5 内按实际调整，不强行校正。
 4. 项目名只能来自母版原文标题；技能只能来自简历已有技能；evidence 必须 JD 原文逐字可查。
 
 ## 提交前自检

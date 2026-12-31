@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
 from ...app.context import context
 from ...store_base import resolve_upload_dir
+from ...strategy import DIRECTION_TEMPLATES, DIRECTION_VOCABULARY
 from ...workspace import ResumeLibraryError
 from ..deps import get_current_user
 from ..schemas import (
@@ -301,6 +302,29 @@ def create_resume_direction(
         )
     except Exception as exc:
         _map_resume_library_error(exc)
+
+
+@router.get('/api/resume-directions/catalog')
+def resume_direction_catalog(
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Shared direction vocabulary/templates plus the tenant's own labels.
+
+    The version library and the strategy layer both read this catalog, so the
+    built-in list lives in one backend module and tenant-created directions
+    extend it without a second frontend-only vocabulary.
+    """
+    custom = context._resumes.list_resume_directions(user['user_id'])
+    names = list(DIRECTION_VOCABULARY)
+    for item in custom:
+        name = str(item.get('name') or '').strip()
+        if name and name not in names:
+            names.append(name)
+    return {
+        'vocabulary': names,
+        'templates': [dict(item) for item in DIRECTION_TEMPLATES],
+        'directions': custom,
+    }
 
 
 @router.put('/api/resume-directions/order')

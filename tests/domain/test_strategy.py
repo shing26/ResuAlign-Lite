@@ -42,6 +42,10 @@ JD_WEAK_SECONDARY = (
     "职位：AI 应用开发工程师。负责构建对话式 AI Agent，集成大模型 API。"
     "也需要做一些 Java 后端服务开发。"
 )
+JD_TEST_DEV_WITH_PYTHON = (
+    "职位：测试开发工程师。负责自动化测试框架设计与测试用例编写，"
+    "提升质量保障效率。要求：熟悉 Python 与 pytest。"
+)
 
 RESUME_A = {
     "resume_id": "res-a",
@@ -304,25 +308,40 @@ def test_insufficient_secondary_evidence_downgrades_to_single_low():
     )
     strategy = _validate_and_normalize(raw, JD_WEAK_SECONDARY, [RESUME_A])
     assert strategy["complexity"] == "single"
-    assert strategy["recommended_project_count"] == 2
+    # RA-GENERIC-1: 1-5 are all accepted; 2/3 are suggestions, not hard
+    # rejection, so the model's 3 is kept even after the complexity downgrade.
+    assert strategy["recommended_project_count"] == 3
     assert strategy["confidence"] == "low"
     assert any("证据不足" in risk for risk in strategy["risks"])
     assert strategy["degraded"] is True
 
 
-def test_single_with_three_projects_corrected_to_two_degraded():
+def test_single_with_three_projects_is_kept_as_suggestion():
     raw = _raw_strategy(complexity="single", recommended_project_count=3)
     strategy = _validate_and_normalize(raw, JD_SINGLE_AI, [RESUME_A])
     assert strategy["complexity"] == "single"
+    assert strategy["recommended_project_count"] == 3
+    assert strategy["degraded"] is False
+
+
+def test_project_counts_one_and_four_are_accepted():
+    for count in (1, 4):
+        raw = _raw_strategy(complexity="single", recommended_project_count=count)
+        strategy = _validate_and_normalize(raw, JD_SINGLE_AI, [RESUME_A])
+        assert strategy["complexity"] == "single"
+        assert strategy["recommended_project_count"] == count
+        assert strategy["degraded"] is False
+
+
+def test_out_of_range_project_count_falls_back_conservatively():
+    raw = _raw_strategy(complexity="single", recommended_project_count=7)
+    strategy = _validate_and_normalize(raw, JD_SINGLE_AI, [RESUME_A])
     assert strategy["recommended_project_count"] == 2
     assert strategy["degraded"] is True
-    assert any(
-        "单一方向" in risk and "2 个项目" in risk
-        for risk in strategy["risks"]
-    )
+    assert any("1–5" in risk for risk in strategy["risks"])
 
 
-def test_composite_two_projects_missing_direction_coverage_corrected_to_three():
+def test_composite_two_projects_missing_direction_coverage_kept_with_risk():
     raw = _raw_strategy(
         complexity="composite",
         recommended_project_count=2,
@@ -354,12 +373,11 @@ def test_composite_two_projects_missing_direction_coverage_corrected_to_three():
     )
     strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
     assert strategy["complexity"] == "composite"
-    assert strategy["recommended_project_count"] == 3
-    assert strategy["degraded"] is True
+    assert strategy["recommended_project_count"] == 2
     assert any("项目覆盖" in risk for risk in strategy["risks"])
 
 
-def test_composite_two_projects_without_rationale_corrected_to_three():
+def test_composite_two_projects_without_rationale_kept_with_risk():
     raw = _raw_strategy(
         complexity="composite",
         recommended_project_count=2,
@@ -391,12 +409,11 @@ def test_composite_two_projects_without_rationale_corrected_to_three():
     )
     strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
     assert strategy["complexity"] == "composite"
-    assert strategy["recommended_project_count"] == 3
-    assert strategy["degraded"] is True
+    assert strategy["recommended_project_count"] == 2
     assert any("理由" in risk for risk in strategy["risks"])
 
 
-def test_composite_two_projects_with_generic_rationale_corrected_to_three():
+def test_composite_two_projects_with_generic_rationale_kept_with_risk():
     raw = _raw_strategy(
         complexity="composite",
         recommended_project_count=2,
@@ -428,8 +445,7 @@ def test_composite_two_projects_with_generic_rationale_corrected_to_three():
     )
     strategy = _validate_and_normalize(raw, JD_COMPOSITE_AI_BACKEND, [RESUME_A])
     assert strategy["complexity"] == "composite"
-    assert strategy["recommended_project_count"] == 3
-    assert strategy["degraded"] is True
+    assert strategy["recommended_project_count"] == 2
     assert any("理由" in risk for risk in strategy["risks"])
 
 
@@ -579,6 +595,58 @@ def test_direction_outside_vocabulary_normalizes_to_other():
         "产品",
         "其他",
     }
+
+
+# --------------------------------------------------------------------------- #
+# RA-GENERIC-1: downgrade classification and shared extendable vocabulary
+# --------------------------------------------------------------------------- #
+def test_test_development_jd_with_python_is_test_development():
+    strategy = degraded_fallback(
+        JD_TEST_DEV_WITH_PYTHON, {}, [RESUME_A], "没有可用模型节点"
+    )
+    assert strategy["direction_composition"][0]["direction"] == "测试开发"
+    assert strategy["confidence"] == "low"
+
+
+def test_jd_title_and_duties_outrank_generic_skill_terms():
+    # Title/duties say test development while the skills mention Python:
+    # the classifier downgrade must not pick Python backend.
+    strategy = degraded_fallback(
+        JD_TEST_DEV_WITH_PYTHON,
+        {"job_function": "后端"},
+        [RESUME_A],
+        "没有可用模型节点",
+    )
+    assert strategy["direction_composition"][0]["direction"] == "测试开发"
+
+
+def test_tied_directions_stay_explicit_in_degraded_fallback():
+    jd = "职位：数据产品工程师。负责数据分析与产品设计。"
+    strategy = degraded_fallback(jd, {}, [RESUME_A], "没有可用模型节点")
+    directions = [d["direction"] for d in strategy["direction_composition"]]
+    assert "数据" in directions
+    assert "产品" in directions
+    assert strategy["confidence"] == "low"
+    assert any("并列候选" in risk for risk in strategy["risks"])
+
+
+def test_tenant_custom_direction_extends_strategy_vocabulary():
+    raw = _raw_strategy(
+        direction_composition=[
+            {
+                "direction": "游戏美术",
+                "weight": "primary",
+                "evidence": ["构建对话式 AI Agent", "集成大模型 API"],
+            }
+        ],
+    )
+    strategy = _validate_and_normalize(
+        raw, JD_SINGLE_AI, [RESUME_A], extra_vocabulary=["游戏美术"]
+    )
+    assert strategy["direction_composition"][0]["direction"] == "游戏美术"
+    # Without the tenant vocabulary the same term normalizes to 其他.
+    strategy = _validate_and_normalize(raw, JD_SINGLE_AI, [RESUME_A])
+    assert strategy["direction_composition"][0]["direction"] == "其他"
 
 
 # --------------------------------------------------------------------------- #
