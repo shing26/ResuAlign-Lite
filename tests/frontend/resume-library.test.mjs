@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
@@ -156,6 +156,23 @@ test("empty resume center hides advanced panels while import confirmation stays 
   assert.match(main, /data-import-match-reason/);
   assert.match(main, /name="new_direction_name"/);
   assert.match(main, /data-action="resume-import-skip"/);
+});
+
+test("unclassified badge uses the same field in list and detail views", () => {
+  const center = read("resume-center.js");
+  const occurrences = center.match(/resume\.unclassified/g) || [];
+  assert.ok(occurrences.length >= 2, "list and detail both render unclassified");
+  assert.match(
+    center,
+    /<h2>\$\{esc\(resume\.title\)\}\$\{resume\.unclassified \? ' <span class="badge badge-gray" data-resume-unclassified>未分类<\/span>'/,
+  );
+});
+
+test("user-visible frontend copy has no legacy 定向版本 wording", () => {
+  const dir = join(here, "../../src/resualign/static/app");
+  for (const name of readdirSync(dir).filter((file) => file.endsWith(".js"))) {
+    assert.doesNotMatch(read(name), /定向版本/, `${name} still says 定向版本`);
+  }
 });
 
 test("all sync states render distinct badges and source/sync actions", () => {

@@ -643,7 +643,7 @@ class MasterResumeStore(_SqliteStore):
                 if variant is not None:
                     raise ResumeLibraryError(
                         "variant_content_read_only",
-                        "定向版本正文由来源主简历同步生成，不可直接编辑",
+                        "方向版本正文由来源主简历同步生成，不可直接编辑",
                         status_code=409,
                     )
                 row = conn.execute(
@@ -711,7 +711,7 @@ class MasterResumeStore(_SqliteStore):
                 if variant is not None:
                     raise ResumeLibraryError(
                         "variant_content_read_only",
-                        "定向版本正文由来源主简历同步生成，不可直接回滚",
+                        "方向版本正文由来源主简历同步生成，不可直接回滚",
                         status_code=409,
                     )
                 exists = conn.execute(

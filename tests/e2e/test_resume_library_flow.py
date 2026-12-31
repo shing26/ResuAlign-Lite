@@ -641,7 +641,7 @@ def test_workspace_variant_selection_and_pinned_version(
         {
             "direction_id": direction_id,
             "source_resume_id": source_id,
-            "name": f"工作台定向版本 {tag}",
+            "name": f"工作台方向版本 {tag}",
             "selected_projects": [],
             "project_rules": [{"text": "工作台规则"}],
             "sync_mode": "manual",

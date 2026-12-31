@@ -50,7 +50,7 @@ def _assert_not_variant(resume: dict[str, Any]) -> None:
             status_code=409,
             detail={
                 "code": "variant_content_read_only",
-                "reason": "定向版本正文由来源主简历同步生成，不可直接编辑",
+                "reason": "方向版本正文由来源主简历同步生成，不可直接编辑",
             },
         )
 
@@ -259,7 +259,7 @@ def delete_master_resume(resume_id: str, user: dict[str, Any]=Depends(get_curren
             status_code=409,
             detail={
                 "code": "source_in_use",
-                "reason": "该主简历被定向版本引用，请先解绑或归档",
+                "reason": "该主简历被方向版本引用，请先解绑或归档",
                 "fields": {"variant_ids": variant_ids},
             },
         )

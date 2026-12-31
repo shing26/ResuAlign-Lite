@@ -321,7 +321,7 @@ async function renderResumeDetailView(app, resumeId) {
       <div class="resume-band">
         <div class="resume-band-main">
           <button class="btn btn-ghost btn-sm" data-action="back-resume-center">← 返回列表</button>
-          <h2>${esc(resume.title)}${isVariant ? ` <span class="badge badge-gray" data-variant-badge>方向版本</span>` : ""}</h2>
+          <h2>${esc(resume.title)}${resume.unclassified ? ' <span class="badge badge-gray" data-resume-unclassified>未分类</span>' : ""}${isVariant ? ` <span class="badge badge-gray" data-variant-badge>方向版本</span>` : ""}</h2>
           <p>更新于 ${formatDate(resume.updated_at)} · 当前版本 v${resume.current_version} · 共 ${versions.length} 个版本${isVariant ? ` · ${esc(variantStateLabel)}` : ""}</p>
           ${isVariant ? `<p class="small muted" data-variant-readonly-note>方向版本正文由来源主简历同步生成，不可直接编辑；如需修改正文，请编辑来源主简历。${variantSource ? ` 来源：${esc(variantSource.title)}（v${esc(variantSource.current_version ?? "—")}）` : " 当前未绑定来源主简历。"}</p>` : ""}
           ${isVariant && variantMeta && variantMeta.sync_error ? `<p class="small muted" data-variant-sync-error>${esc(variantMeta.sync_error)}</p>` : ""}

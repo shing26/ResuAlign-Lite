@@ -331,6 +331,8 @@ def test_variant_is_read_only_and_referenced_source_delete_requires_detach():
     )
     assert edit.status_code == 409
     assert edit.json()["detail"]["code"] == "variant_content_read_only"
+    assert "方向版本" in edit.json()["detail"]["reason"]
+    assert "定向版本" not in edit.json()["detail"]["reason"]
     rollback = client.post(
         f"/api/master-resumes/{variant['resume_id']}/rollback",
         json={"version": 1},
@@ -338,12 +340,16 @@ def test_variant_is_read_only_and_referenced_source_delete_requires_detach():
     )
     assert rollback.status_code == 409
     assert rollback.json()["detail"]["code"] == "variant_content_read_only"
+    assert "方向版本" in rollback.json()["detail"]["reason"]
+    assert "定向版本" not in rollback.json()["detail"]["reason"]
 
     blocked = client.delete(
         f"/api/master-resumes/{source['resume_id']}", headers=_headers()
     )
     assert blocked.status_code == 409
     assert blocked.json()["detail"]["code"] == "source_in_use"
+    assert "方向版本" in blocked.json()["detail"]["reason"]
+    assert "定向版本" not in blocked.json()["detail"]["reason"]
     assert variant["resume_id"] in blocked.json()["detail"]["fields"][
         "variant_ids"
     ]
