@@ -402,7 +402,7 @@ def test_master_resume_store_migrates_legacy_db(tmp_path):
         store.get_master_resume("t1", "r1")["latest_diagnosis_job_id"]
         == "job-1"
     )
-    assert _migrated_versions(store) == {1, 2, 3, 4, 5}
+    assert _migrated_versions(store) == {1, 2, 3, 4, 5, 6}
     with store._connect() as conn:
         tables = {
             row["name"]
@@ -411,6 +411,14 @@ def test_master_resume_store_migrates_legacy_db(tmp_path):
             ).fetchall()
         }
     assert {"resume_directions", "resume_variants"} <= tables
+    with store._connect() as conn:
+        variant_columns = {
+            row["name"]
+            for row in conn.execute(
+                "PRAGMA table_info(resume_variants)"
+            ).fetchall()
+        }
+    assert "strategy_presets_json" in variant_columns
 
     direction = store.create_resume_direction("t1", "Legacy Direction")
     variant = store.create_resume_variant(
@@ -486,7 +494,7 @@ def test_master_resume_migration_5_runs_on_v4_database(tmp_path):
 
     store = MasterResumeStore(db_path=db)
     assert store.get_master_resume("t1", "r1")["content"] == "V4 content."
-    assert _migrated_versions(store) == {1, 2, 3, 4, 5}
+    assert _migrated_versions(store) == {1, 2, 3, 4, 5, 6}
     direction = store.create_resume_direction("t1", "Custom")
     assert direction["name"] == "Custom"
     with store._connect() as conn:
@@ -497,6 +505,14 @@ def test_master_resume_migration_5_runs_on_v4_database(tmp_path):
             "'uq_resume_variants_active_direction')"
         ).fetchone()
     assert typo_rows["count"] == 2
+    with store._connect() as conn:
+        variant_columns = {
+            row["name"]
+            for row in conn.execute(
+                "PRAGMA table_info(resume_variants)"
+            ).fetchall()
+        }
+    assert "strategy_presets_json" in variant_columns
 
 
 def test_job_registry_inherits_shared_store(tmp_path):

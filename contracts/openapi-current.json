@@ -3517,6 +3517,94 @@
         }
       }
     },
+    "/api/resume-directions/catalog": {
+      "get": {
+        "summary": "Resume Direction Catalog",
+        "description": "Shared direction vocabulary/templates plus the tenant's own labels.\n\nThe version library and the strategy layer both read this catalog, so the\nbuilt-in list lives in one backend module and tenant-created directions\nextend it without a second frontend-only vocabulary.",
+        "operationId": "resume_direction_catalog_api_resume_directions_catalog_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resume-directions/match": {
+      "post": {
+        "summary": "Match Resume Directions",
+        "description": "Pre-select active directions for an imported resume, with reasons.",
+        "operationId": "match_resume_directions_api_resume_directions_match_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeDirectionMatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resume-directions/order": {
       "put": {
         "summary": "Reorder Resume Directions",
@@ -8132,6 +8220,21 @@
         ],
         "title": "ResumeDirectionCreateRequest"
       },
+      "ResumeDirectionMatchRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "ResumeDirectionMatchRequest"
+      },
       "ResumeDirectionOrderRequest": {
         "properties": {
           "direction_ids": {
@@ -8434,6 +8537,18 @@
             ],
             "title": "Project Rules"
           },
+          "strategy_presets": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Presets"
+          },
           "sync_mode": {
             "anyOf": [
               {
@@ -8518,6 +8633,18 @@
               }
             ],
             "title": "Project Rules"
+          },
+          "strategy_presets": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Presets"
           },
           "sync_mode": {
             "anyOf": [

@@ -113,7 +113,8 @@ P1-1 需要按方向版本持久化四个策略预设的开关。拟在 `resume_
 - 回滚：SQLite 不支持直接 DROP COLUMN 的旧版本可用重建表；本仓迁移只前滚，回滚方案为保留列（向后兼容）或备份恢复。
 - 受影响迁移号：`MasterResumeStore` migration 6（现有最大为 5）。
 
-审批状态：**待协调方批准**。批准前不修改 `workspace.py` 的 schema/migration，不执行迁移；P1-1 暂停在 schema gate。
+审批状态：**已批准（item 289 留痕）**。已按上述方案落地 `MasterResumeStore` migration 6
+与 fresh schema 的 `strategy_presets_json` 列；旧行 `{}` 读取为四项默认开启，无回填 UPDATE。
 
 ## 5. Verification commands
 
@@ -154,5 +155,14 @@ git status --short
 
 ### 断点记录
 
-- 当前：契约已落盘；开始第一批（P1 策略校验/分类/文案 + P0 导入确认/未分类，均不依赖 schema）。
-- HEAD：`6fae38428e76a6bb16fcc2131fa1becac40b6043`
+- 第一批（`6b08431`）：P1 策略项目数 1–5、降级分类（标题/职责优先 + 并列候选）、
+  方向词表单源（`DIRECTION_VOCABULARY` / `DIRECTION_TEMPLATES` + catalog/match 路由）、
+  P0/P1 文案与空态收敛。
+- 第二批（`b42ec5f`）：schema gate 批准后落地 `strategy_presets_json`（migration 6）、
+  按 variant 持久化四个策略预设、导入归属匹配（`POST /api/resume-directions/match`）、
+  未分类 `unclassified` 投影。
+- 第三批（`59fd819`）：前端方向版本区、导入归属确认步、项目多选/排序不截断、
+  预设开关、修订历史/方向版本文案、策略预设与默认开启。
+- 第四批（本提交）：ADR-0074、CONTEXT/README、OpenAPI current + incremental manifest、
+  契约测试、migration 收敛测试、E2E（三张 1280×800 截图）与计划收尾。
+- 状态：10 类测试与本地门禁已跑；待 push 分支、开 PR、发 worker_done。

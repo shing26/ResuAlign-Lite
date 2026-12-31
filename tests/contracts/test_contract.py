@@ -184,6 +184,21 @@ def test_openapi_current_snapshot_matches():
     )
 
 
+def test_generic_direction_contract_is_frozen():
+    current = app.openapi()
+    assert "/api/resume-directions/catalog" in current["paths"]
+    assert "/api/resume-directions/match" in current["paths"]
+    for schema_name in (
+        "ResumeVariantCreateRequest",
+        "ResumeVariantUpdateRequest",
+    ):
+        properties = current["components"]["schemas"][schema_name][
+            "properties"
+        ]
+        assert "strategy_presets" in properties
+        assert properties["strategy_presets"]["anyOf"][0]["type"] == "object"
+
+
 def test_incremental_manifest_matches_openapi_diff():
     manifest = _manifest()
     current = app.openapi()
