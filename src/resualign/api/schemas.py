@@ -63,6 +63,10 @@ class ResumeDirectionOrderRequest(BaseModel):
     direction_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
+class ResumeDirectionMatchRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=200_000)
+
+
 class VariantProjectSelection(BaseModel):
     project_key: str = Field(min_length=1, max_length=80)
     title: str = Field(default="", max_length=200)
@@ -81,6 +85,7 @@ class ResumeVariantCreateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     selected_projects: list[VariantProjectSelection] | None = None
     project_rules: list[VariantProjectRule] | None = None
+    strategy_presets: dict[str, Any] | None = None
     sync_mode: str | None = Field(default=None, max_length=16)
 
 
@@ -89,6 +94,7 @@ class ResumeVariantUpdateRequest(BaseModel):
     direction_id: str | None = Field(default=None, max_length=80)
     selected_projects: list[VariantProjectSelection] | None = None
     project_rules: list[VariantProjectRule] | None = None
+    strategy_presets: dict[str, Any] | None = None
     sync_mode: str | None = Field(default=None, max_length=16)
 
 

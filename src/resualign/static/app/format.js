@@ -1451,7 +1451,7 @@ export function alignmentControls(session, resumes, jobId) {
       ? `<optgroup label="主简历">${canonical.map(optionFor).join("")}</optgroup>`
       : "",
     variants.length
-      ? `<optgroup label="定向版本">${variants.map(optionFor).join("")}</optgroup>`
+      ? `<optgroup label="方向版本">${variants.map(optionFor).join("")}</optgroup>`
       : "",
   ].join("");
   const running = alignment.status === "running" || alignment.status === "queued";
@@ -1528,10 +1528,10 @@ export function alignmentControls(session, resumes, jobId) {
             const sourceVersion = variant.source && variant.source.current_version != null
               ? `v${esc(variant.source.current_version)}`
               : "新版本";
-            return `<p class="small muted" data-workbench-variant-warning>定向版本${esc(stateLabel)}：来源已更新到 ${sourceVersion}，当前运行仍使用已保存的 v${esc(selectedResume.current_version ?? "—")}。<button class="btn btn-outline btn-sm" type="button" data-action="resume-library-variant-sync" data-id="${esc(selectedResume.resume_id)}">同步到最新</button></p>`;
+            return `<p class="small muted" data-workbench-variant-warning>方向版本${esc(stateLabel)}：来源已更新到 ${sourceVersion}，当前运行仍使用已保存的 v${esc(selectedResume.current_version ?? "—")}。<button class="btn btn-outline btn-sm" type="button" data-action="resume-library-variant-sync" data-id="${esc(selectedResume.resume_id)}">同步到最新</button></p>`;
           }
           if (variant.sync_state && variant.sync_state !== "current") {
-            return `<p class="small muted" data-workbench-variant-warning>定向版本${esc(stateLabel)}：${esc(variant.sync_error || "需要确认后才能同步")}。运行仍使用当前已保存版本。</p>`;
+            return `<p class="small muted" data-workbench-variant-warning>方向版本${esc(stateLabel)}：${esc(variant.sync_error || "需要确认后才能同步")}。运行仍使用当前已保存版本。</p>`;
           }
         }
         return "";
@@ -1964,7 +1964,7 @@ export function batchPanelHtml(jobs, resumes) {
       ? `<optgroup label="主简历">${canonicalResumes.map(resumeOption).join("")}</optgroup>`
       : "",
     variantResumes.length
-      ? `<optgroup label="定向版本">${variantResumes.map(resumeOption).join("")}</optgroup>`
+      ? `<optgroup label="方向版本">${variantResumes.map(resumeOption).join("")}</optgroup>`
       : "",
   ].join("");
   return `

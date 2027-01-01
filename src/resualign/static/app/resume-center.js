@@ -128,6 +128,7 @@ async function renderResumeListView(app) {
         </button>
         <div class="resume-pick-card__tags">
           ${isSelected ? '<span class="badge badge-green" data-resume-in-use>当前</span>' : resume.in_use ? '<span class="badge badge-blue" data-resume-in-use>使用中</span>' : ""}
+          ${resume.unclassified ? '<span class="badge badge-gray" data-resume-unclassified>未分类</span>' : ""}
           ${resumeAtsBadgeHtml(resume)}
         </div>
         <details class="board-more resume-pick-card__more" data-resume-card-more>
@@ -166,12 +167,12 @@ async function renderResumeListView(app) {
           selectedDetail.resume_id,
           selectedDetail.kind === "variant",
         )
-      : `<p class="small muted" data-resume-timeline-empty>${selectedDetail ? "尚无版本历史；首次编辑保存后会出现在这里。" : "选择一份简历查看版本时间线。"}</p>`;
+      : `<p class="small muted" data-resume-timeline-empty>${selectedDetail ? "尚无修订历史；首次编辑保存后会出现在这里。" : "选择一份简历查看修订历史。"}</p>`;
 
   app.innerHTML = `
     <div class="page-header page-header--resume">
       <div>
-        <div class="sub">维护主简历与版本历史，工作台始终基于当前版本生成对齐稿</div>
+        <div class="sub">维护主简历与修订历史，工作台始终基于当前版本生成对齐稿</div>
       </div>
       <div class="row">
         <button class="btn btn-primary" data-action="new-resume">新建主简历</button>
@@ -222,13 +223,13 @@ async function renderResumeListView(app) {
           </div>
           <section class="resume-inline-timeline" data-resume-inline-timeline>
             <div class="resume-side-panel__head">
-              <div><h3>版本时间线</h3><span class="small muted">${versions.length ? `共 ${versions.length} 个版本` : "尚无记录"}</span></div>
+              <div><h3>修订历史</h3><span class="small muted">${versions.length ? `共 ${versions.length} 个版本` : "尚无记录"}</span></div>
             </div>
             ${timeline}
           </section>
         </div>
       </section>
-      <aside class="resume-right-rail">
+      ${hasResumes ? `<aside class="resume-right-rail">
         <section class="panel resume-side-panel" data-resume-ats-panel>
           <div class="resume-side-panel__head">
             <div><h2>ATS 诊断</h2><span class="small muted">${selectedDiagnosis ? "当前诊断结果" : "尚未诊断"}</span></div>
@@ -266,7 +267,7 @@ async function renderResumeListView(app) {
             <a class="btn btn-outline btn-sm" href="#/settings">查看采集 Token</a>
           </div>
         </section>
-      </aside>
+      </aside>` : ""}
     </div>`;
 }
 
@@ -287,7 +288,7 @@ async function renderResumeDetailView(app, resumeId) {
       needs_review: "待确认",
       source_missing: "来源缺失",
       error: "同步失败",
-    }[variantMeta && variantMeta.sync_state] || "定向版本";
+    }[variantMeta && variantMeta.sync_state] || "方向版本";
   /* Sprint 4 T3: ATS 卡数据源 —— state.diagnosis 只在 job_id 与本简历最新诊断
    * 任务一致时才可信（防止跨简历串数据）。renderDiagnosisResult 完成后还会
    * 通过 [data-ats-health-mount] 实时刷新（见 events.js）。 */
@@ -320,9 +321,9 @@ async function renderResumeDetailView(app, resumeId) {
       <div class="resume-band">
         <div class="resume-band-main">
           <button class="btn btn-ghost btn-sm" data-action="back-resume-center">← 返回列表</button>
-          <h2>${esc(resume.title)}${isVariant ? ` <span class="badge badge-gray" data-variant-badge>定向版本</span>` : ""}</h2>
+          <h2>${esc(resume.title)}${resume.unclassified ? ' <span class="badge badge-gray" data-resume-unclassified>未分类</span>' : ""}${isVariant ? ` <span class="badge badge-gray" data-variant-badge>方向版本</span>` : ""}</h2>
           <p>更新于 ${formatDate(resume.updated_at)} · 当前版本 v${resume.current_version} · 共 ${versions.length} 个版本${isVariant ? ` · ${esc(variantStateLabel)}` : ""}</p>
-          ${isVariant ? `<p class="small muted" data-variant-readonly-note>定向版本正文由来源主简历同步生成，不可直接编辑；如需修改正文，请编辑来源主简历。${variantSource ? ` 来源：${esc(variantSource.title)}（v${esc(variantSource.current_version ?? "—")}）` : " 当前未绑定来源主简历。"}</p>` : ""}
+          ${isVariant ? `<p class="small muted" data-variant-readonly-note>方向版本正文由来源主简历同步生成，不可直接编辑；如需修改正文，请编辑来源主简历。${variantSource ? ` 来源：${esc(variantSource.title)}（v${esc(variantSource.current_version ?? "—")}）` : " 当前未绑定来源主简历。"}</p>` : ""}
           ${isVariant && variantMeta && variantMeta.sync_error ? `<p class="small muted" data-variant-sync-error>${esc(variantMeta.sync_error)}</p>` : ""}
         </div>
         <div class="resume-band-actions">
@@ -442,7 +443,7 @@ async function renderResumeDetailView(app, resumeId) {
           </section>
           <section class="rail-section" data-version-timeline-card>
             <div class="rail-section-head">
-              <h3>版本时间线</h3>
+              <h3>修订历史</h3>
             </div>
             ${versionTimelineHtml(versions, resume.current_version, resume.resume_id, isVariant)}
           </section>
@@ -486,7 +487,7 @@ export function openResumeEditor(resumeId) {
     api(`/api/master-resumes/${encodeURIComponent(resumeId)}`)
       .then((loaded) => {
         if (loaded && loaded.kind === "variant") {
-          toast("定向版本正文由来源主简历同步，请编辑配置或来源。", "error");
+          toast("方向版本正文由来源主简历同步，请编辑配置或来源。", "error");
           return;
         }
         openResumeEditorModal(loaded);

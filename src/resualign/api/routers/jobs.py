@@ -619,6 +619,11 @@ def job_resume_strategy(
         'seniority': job.get('seniority'),
         'tech_tags': job.get('tech_tags') or [],
     }
+    extra_vocabulary = [
+        str(item.get('name') or '').strip()
+        for item in context._resumes.list_resume_directions(user['user_id'])
+        if str(item.get('name') or '').strip()
+    ]
     quota = {'reserved': False, 'calls_before': 0}
 
     def _reserve_strategy_quota() -> None:
@@ -657,6 +662,7 @@ def job_resume_strategy(
             node_store=context._llm_nodes,
             cache=context._cache,
             reserve_quota=_reserve_strategy_quota,
+            extra_vocabulary=extra_vocabulary,
         )
     finally:
         _release_strategy_quota_if_unused()

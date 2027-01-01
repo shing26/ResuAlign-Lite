@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
 from ...app.context import context
 from ...store_base import resolve_upload_dir
+from ...strategy import DIRECTION_TEMPLATES, DIRECTION_VOCABULARY
 from ...workspace import ResumeLibraryError
 from ..deps import get_current_user
 from ..schemas import (
@@ -15,6 +16,7 @@ from ..schemas import (
     MasterResumeRollbackRequest,
     MasterResumeUpdateRequest,
     ResumeDirectionCreateRequest,
+    ResumeDirectionMatchRequest,
     ResumeDirectionOrderRequest,
     ResumeDirectionUpdateRequest,
     ResumeProfileEditRequest,
@@ -48,7 +50,7 @@ def _assert_not_variant(resume: dict[str, Any]) -> None:
             status_code=409,
             detail={
                 "code": "variant_content_read_only",
-                "reason": "定向版本正文由来源主简历同步生成，不可直接编辑",
+                "reason": "方向版本正文由来源主简历同步生成，不可直接编辑",
             },
         )
 
@@ -257,7 +259,7 @@ def delete_master_resume(resume_id: str, user: dict[str, Any]=Depends(get_curren
             status_code=409,
             detail={
                 "code": "source_in_use",
-                "reason": "该主简历被定向版本引用，请先解绑或归档",
+                "reason": "该主简历被方向版本引用，请先解绑或归档",
                 "fields": {"variant_ids": variant_ids},
             },
         )
@@ -301,6 +303,40 @@ def create_resume_direction(
         )
     except Exception as exc:
         _map_resume_library_error(exc)
+
+
+@router.get('/api/resume-directions/catalog')
+def resume_direction_catalog(
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Shared direction vocabulary/templates plus the tenant's own labels.
+
+    The version library and the strategy layer both read this catalog, so the
+    built-in list lives in one backend module and tenant-created directions
+    extend it without a second frontend-only vocabulary.
+    """
+    custom = context._resumes.list_resume_directions(user['user_id'])
+    names = list(DIRECTION_VOCABULARY)
+    for item in custom:
+        name = str(item.get('name') or '').strip()
+        if name and name not in names:
+            names.append(name)
+    return {
+        'vocabulary': names,
+        'templates': [dict(item) for item in DIRECTION_TEMPLATES],
+        'directions': custom,
+    }
+
+
+@router.post('/api/resume-directions/match')
+def match_resume_directions(
+    req: ResumeDirectionMatchRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+):
+    """Pre-select active directions for an imported resume, with reasons."""
+    return context._resumes_service.match_resume_directions(
+        user['user_id'], req.content
+    )
 
 
 @router.put('/api/resume-directions/order')
@@ -391,6 +427,7 @@ def create_resume_variant(
                 if req.project_rules is not None
                 else None
             ),
+            strategy_presets=req.strategy_presets,
             sync_mode=req.sync_mode,
         )
     except Exception as exc:
@@ -431,6 +468,8 @@ def update_resume_variant(
         changes['project_rules'] = [
             item.model_dump() for item in req.project_rules
         ]
+    if req.strategy_presets is not None:
+        changes['strategy_presets'] = req.strategy_presets
     if req.sync_mode is not None:
         changes['sync_mode'] = req.sync_mode
     try:

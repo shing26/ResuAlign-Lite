@@ -1,15 +1,6 @@
 import { api, closeModal, showModal, state, toast } from "./events.js";
 import { esc, formatDate } from "./format.js";
 
-/* Optional starting points only. They are never auto-inserted into a
- * tenant: the server remains the source of truth for every direction. */
-export const RESUME_DIRECTION_TEMPLATES = [
-  { key: "ai", name: "AI 应用开发版", hint: "面向 AI 应用与 Agent 工程岗位" },
-  { key: "backend", name: "后端全栈版", hint: "面向服务端与全栈工程岗位" },
-  { key: "agent", name: "Agent·RAG 版", hint: "面向检索增强与智能体岗位" },
-  { key: "java", name: "Java 版", hint: "面向 Java 服务端岗位" },
-];
-
 const STATE_META = {
   current: ["已同步", "badge-green"],
   stale: ["有更新", "badge-amber"],
@@ -23,6 +14,13 @@ const SYNC_MODE_LABEL = {
   manual: "手动同步",
   paused: "已暂停",
 };
+
+const STRATEGY_PRESETS = [
+  { key: "max_three_projects", label: "每版最多 3 个项目" },
+  { key: "dual_three_project", label: "双三项目策略" },
+  { key: "reorder_keeps_content", label: "重排不改写内容" },
+  { key: "order_is_narrative", label: "顺序即叙事" },
+];
 
 function text(value) {
   return String(value == null ? "" : value).trim();
@@ -43,9 +41,19 @@ function rulesHtml(variant) {
     .filter(Boolean)
     .slice(0, 3);
   if (!rules.length) {
-    return '<p class="small muted">未配置项目规则（最多 3 条）</p>';
+    return '<p class="small muted">未填写项目要点（最多 3 条）</p>';
   }
   return `<ol class="graft-version-card__rules">${rules.map((rule) => `<li>${esc(rule)}</li>`).join("")}</ol>`;
+}
+
+function selectedProjectsHtml(variant) {
+  const projects = safeList(variant && variant.selected_projects);
+  if (!projects.length) {
+    return '<p class="small muted" data-variant-project-list>继承来源主简历的全部项目</p>';
+  }
+  return `<ul class="small" data-variant-project-list>${projects
+    .map((item) => `<li>${esc(text(item.title) || text(item.project_key) || "未命名项目")}</li>`)
+    .join("")}</ul>`;
 }
 
 function variantCardHtml(direction, variant, index, total) {
@@ -65,7 +73,7 @@ function variantCardHtml(direction, variant, index, total) {
       <button class="btn btn-ghost btn-sm" type="button" data-action="resume-library-variant-rebind" data-id="${esc(variant.resume_id)}">更换来源</button>
       ${variant.source_resume_id ? `<button class="btn btn-ghost btn-sm" type="button" data-action="resume-library-variant-detach" data-id="${esc(variant.resume_id)}">解除来源</button>` : ""}
       <button class="btn btn-danger btn-sm" type="button" data-action="resume-library-variant-archive" data-id="${esc(variant.resume_id)}">归档</button>`
-    : `<button class="btn btn-primary btn-sm" type="button" data-action="resume-library-variant-create" data-direction-id="${esc(direction.direction_id)}">创建定向版本</button>`;
+    : `<button class="btn btn-primary btn-sm" type="button" data-action="resume-library-variant-create" data-direction-id="${esc(direction.direction_id)}">创建方向版本</button>`;
   const staleHint = hasVariant && variant.sync_state !== "current"
     ? `<p class="small muted" data-variant-warning>${esc(variant.sync_error || "来源或项目选择需要确认后才能更新。")}</p>`
     : "";
@@ -87,10 +95,11 @@ function variantCardHtml(direction, variant, index, total) {
         <span class="small muted">v${esc(variant.current_version || 1)} · ${esc(sourceLabel)}</span>
         <span class="small muted">${selected ? `选择 ${selected} 个项目` : "继承全部项目"} · ${esc(SYNC_MODE_LABEL[variant.sync_mode] || variant.sync_mode)}</span>
       </div>
+      ${selectedProjectsHtml(variant)}
       ${rulesHtml(variant)}
       ${staleHint}
       <div class="graft-version-card__actions row">${actions}</div>`
-      : `<p class="small muted">这是一份源主简历的可同步投影；规则只作配置，不改写事实。</p><div class="graft-version-card__actions row">${actions}</div>`}
+      : `<p class="small muted">这是一份源主简历的可同步投影；配置只作组织，不改写事实。</p><div class="graft-version-card__actions row">${actions}</div>`}
   </article>`;
 }
 
@@ -131,36 +140,43 @@ export function resumeLibrarySectionHtml(
         ${safeList(resumes).length ? "" : '<button class="btn btn-ghost btn-sm" type="button" data-action="new-resume">先创建主简历</button>'}
       </div>
     </div>`;
-  return `<section class="graft-version-library" data-graft-version-library data-resume-library aria-label="简历版本库">
+  return `<section class="graft-version-library" data-graft-version-library data-resume-library aria-label="方向版本">
     <div class="graft-version-library__head">
-      <div class="row"><div><h3>版本库</h3><p>岗位方向由你定义；定向版本显式绑定一份主简历，项目与规则不重复手填。</p></div></div>
+      <div class="row"><div><h3>方向版本</h3><p>岗位方向由你定义；方向版本显式绑定一份主简历，项目与偏好不重复手填。</p></div></div>
       ${controls}
     </div>
     ${error ? `<p class="small muted" data-resume-library-error>${esc(error)}</p>` : ""}
     ${ordered.length ? `<div class="graft-version-library__grid">${cards}</div>` : empty}
     <div class="graft-version-rules-bar" data-graft-version-rules>
-      <span>项目最多 3 个 · 规则最多 3 条 · 同步只在本地复制与排序原文，不调用模型</span>
-      <span class="badge badge-gray">${ordered.length} 个方向 · ${safeList(variants).length} 个定向版本</span>
+      <span>每版默认最多 3 个项目（可按版本关闭） · 项目要点最多 3 条 · 同步只在本地复制与排序原文，不调用模型</span>
+      <span class="badge badge-gray">${ordered.length} 个方向 · ${safeList(variants).length} 个方向版本</span>
     </div>
   </section>`;
 }
 
 export async function loadResumeLibraryState() {
   try {
-    const [directionPayload, variantPayload] = await Promise.all([
+    const [directionPayload, variantPayload, catalogPayload] = await Promise.all([
       api("/api/resume-directions"),
       api("/api/resume-variants"),
+      api("/api/resume-directions/catalog"),
     ]);
     state.resumeDirections = safeList(directionPayload.directions);
     state.resumeVariants = safeList(variantPayload.variants);
+    state.resumeDirectionCatalog = {
+      vocabulary: safeList(catalogPayload.vocabulary),
+      templates: safeList(catalogPayload.templates),
+      directions: safeList(catalogPayload.directions),
+    };
     return { directions: state.resumeDirections, variants: state.resumeVariants, error: "" };
   } catch (error) {
     state.resumeDirections = [];
     state.resumeVariants = [];
+    state.resumeDirectionCatalog = { vocabulary: [], templates: [], directions: [] };
     return {
       directions: [],
       variants: [],
-      error: error.message || "版本库加载失败，请刷新重试。",
+      error: error.message || "方向版本加载失败，请刷新重试。",
     };
   }
 }
@@ -183,24 +199,33 @@ async function projectsForSource(sourceId) {
   return safeList(payload.projects);
 }
 
-function projectSelectHtml(name, projects, selected = "") {
-  return `<select name="${esc(name)}" data-resume-library-project>
-    ${optionsHtml(
-      safeList(projects).map((project) => ({
-        value: project.project_key,
-        label: `${text(project.title) || "未命名项目"} · ${text(project.section) || "项目"}`,
-      })),
-      selected,
-      "不指定（继承全部项目）",
-    )}
-  </select>`;
+export function projectPickerHtml(projects, selectedKeys = []) {
+  const selected = safeList(selectedKeys).map(text).filter(Boolean);
+  const rows = safeList(projects).map((project) => {
+    const key = text(project.project_key);
+    const order = selected.indexOf(key);
+    const checked = order >= 0;
+    return `<label class="row" data-resume-library-project-row>
+      <input type="checkbox" data-resume-library-project value="${esc(key)}"${checked ? " checked" : ""}>
+      <span>${esc(text(project.title) || "未命名项目")} · ${esc(text(project.section) || "项目")}</span>
+      <input type="number" min="1" data-resume-library-project-order value="${checked ? order + 1 : ""}" aria-label="项目顺序">
+    </label>`;
+  }).join("");
+  return rows || '<p class="small muted">没有可选择的解析项目，将继承全部项目。</p>';
+}
+
+export function presetCheckboxesHtml(presets = {}) {
+  return STRATEGY_PRESETS.map((preset) => {
+    const enabled = !presets || presets[preset.key] !== false;
+    return `<label class="row"><input type="checkbox" data-resume-library-preset="${esc(preset.key)}"${enabled ? " checked" : ""}>${esc(preset.label)}</label>`;
+  }).join("");
 }
 
 async function openVariantEditor(directionId, variant = null, forceSource = false) {
   const directions = safeList(state.resumeDirections);
   const resumes = safeList(state.resumes);
   if (!resumes.length) {
-    toast("请先创建或上传一份主简历，再创建定向版本。", "info");
+    toast("请先创建或上传一份主简历，再创建方向版本。", "info");
     return;
   }
   const detail = variant
@@ -237,7 +262,7 @@ async function openVariantEditor(directionId, variant = null, forceSource = fals
   const requiresSource =
     forceSource || !detail || Boolean(detail && detail.source_resume_id);
   showModal(
-    detail ? "编辑定向版本配置" : "创建定向版本",
+    detail ? "编辑方向版本配置" : "创建方向版本",
     `<form data-form="resume-library-variant">
       <input type="hidden" name="variant_id" value="${esc(detail ? detail.resume_id : "")}">
       <input type="hidden" name="original_source_resume_id" value="${esc(detail ? detail.source_resume_id || "" : "")}">
@@ -246,17 +271,18 @@ async function openVariantEditor(directionId, variant = null, forceSource = fals
       <div class="field"><label>岗位方向</label><select name="direction_id" required>${optionsHtml(directionOptions, activeDirection)}</select></div>
       <div class="field"><label>版本名称</label><input type="text" name="name" maxlength="200" required value="${esc(detail ? detail.name : "")}" placeholder="例如：AI 应用开发版"></div>
       <div class="field"><label>来源主简历（必填且显式）</label><select name="source_resume_id" data-resume-library-source ${requiresSource ? "required" : ""}>${optionsHtml(resumeOptions, defaultSource, requiresSource ? "请选择来源主简历" : "（保持未绑定，仅保存配置）")}</select></div>
-      <div class="field"><label>项目顺序（留空=继承全部项目）</label><div data-resume-library-project-options>
-        ${projectSelectHtml("project_1", projectOptions, selectedKeys[0] || "")}
-        ${projectSelectHtml("project_2", projectOptions, selectedKeys[1] || "")}
-        ${projectSelectHtml("project_3", projectOptions, selectedKeys[2] || "")}
+      <div class="field"><label>项目选择与顺序（全不选=继承全部项目）</label><div data-resume-library-project-options>
+        ${projectPickerHtml(projectOptions, selectedKeys)}
       </div>
       <p class="small muted" data-resume-library-projects-empty${projectOptions.length ? " hidden" : ""}>${defaultSource ? "该主简历未解析到项目章节，将整份继承原文。" : "请选择来源主简历后查看可继承的项目。"}</p>
       </div>
-      <div class="field"><label>项目规则（仅配置/展示，最多 3 条）</label>
+      <div class="field"><label>项目要点（仅配置/展示，最多 3 条）</label>
         <input type="text" name="rule_1" maxlength="500" value="${esc(rules[0] && rules[0].text ? rules[0].text : "")}" placeholder="例如：先讲业务影响">
         <input type="text" name="rule_2" maxlength="500" value="${esc(rules[1] && rules[1].text ? rules[1].text : "")}">
         <input type="text" name="rule_3" maxlength="500" value="${esc(rules[2] && rules[2].text ? rules[2].text : "")}">
+      </div>
+      <div class="field"><label>求职策略预设（默认开启，可按版本关闭）</label>
+        ${presetCheckboxesHtml(detail && detail.strategy_presets)}
       </div>
       <div class="field"><label>同步方式</label><select name="sync_mode">
         <option value="auto"${text(detail && detail.sync_mode) === "auto" || !detail ? " selected" : ""}>自动同步（来源保存后）</option>
@@ -280,15 +306,47 @@ function openDirectionEditor(direction = null) {
   );
 }
 
+export function templateCreationPlan(directions = [], templates = []) {
+  const existingNames = new Set(
+    safeList(directions)
+      .map((item) => text(item && item.name).toLowerCase())
+      .filter(Boolean),
+  );
+  const planned = new Set();
+  const missing = [];
+  safeList(templates).forEach((template) => {
+    const name = text(template && template.name);
+    const key = name.toLowerCase();
+    if (!name || existingNames.has(key) || planned.has(key)) return;
+    planned.add(key);
+    missing.push({ name, description: text(template.hint) });
+  });
+  return missing;
+}
+
 function openTemplatePicker() {
+  const templates = safeList(
+    state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates,
+  );
+  if (!templates.length) {
+    showModal(
+      "可选的推荐模板",
+      `<p class="small muted" data-resume-templates-empty>推荐模板加载失败或当前不可用，请刷新重试；仍可直接新增自定义方向。</p>
+      <div class="actions"><button class="btn btn-ghost" type="button" data-action="close-modal">关闭</button></div>`,
+    );
+    return;
+  }
   showModal(
     "可选的推荐模板",
-    `<p class="small muted">模板只在点击后创建一个普通自定义方向，不会自动绑定简历。</p>
-    <div class="graft-version-library__grid">${RESUME_DIRECTION_TEMPLATES.map((item) => `
+    `<p class="small muted">四个模板只在确认后一次创建为普通自定义方向，不会自动绑定简历；关闭或取消不会创建任何方向，也不会改动已有方向与归属。</p>
+    <div class="graft-version-library__grid" data-resume-template-grid>${templates.map((item) => `
       <article class="graft-version-card">
-        <strong>${esc(item.name)}</strong><p class="small muted">${esc(item.hint)}</p>
-        <button class="btn btn-outline btn-sm" type="button" data-action="resume-library-template-use" data-template="${esc(item.key)}">创建此方向</button>
-      </article>`).join("")}</div>`,
+        <strong>${esc(item.name)}</strong><p class="small muted">${esc(item.hint || "")}</p>
+      </article>`).join("")}</div>
+    <div class="actions">
+      <button class="btn btn-ghost" type="button" data-action="close-modal">取消</button>
+      <button class="btn btn-primary" type="button" data-action="resume-library-templates-apply">一键创建四个方向</button>
+    </div>`,
   );
 }
 
@@ -303,15 +361,42 @@ export async function resumeLibraryAction(button, action) {
     openTemplatePicker();
     return false;
   }
-  if (action === "resume-library-template-use") {
-    const template = RESUME_DIRECTION_TEMPLATES.find((item) => item.key === button.dataset.template);
-    if (!template) return false;
-    await api("/api/resume-directions", {
-      method: "POST",
-      body: JSON.stringify({ name: template.name, description: template.hint }),
-    });
+  if (action === "resume-library-templates-apply") {
+    const templates = safeList(
+      state.resumeDirectionCatalog && state.resumeDirectionCatalog.templates,
+    );
+    if (!templates.length) {
+      toast("推荐模板不可用：未能读取服务端模板目录，请刷新重试。", "error");
+      return false;
+    }
+    const plan = templateCreationPlan(state.resumeDirections, templates);
+    if (!plan.length) {
+      closeModal();
+      toast("四个推荐方向已存在，已保留原有方向与归属。", "info");
+      return true;
+    }
+    let created = 0;
+    let failed = 0;
+    for (const item of plan) {
+      try {
+        await api("/api/resume-directions", {
+          method: "POST",
+          body: JSON.stringify(item),
+        });
+        created += 1;
+      } catch {
+        failed += 1;
+      }
+    }
     closeModal();
-    toast("已按模板创建方向，可继续改名或编辑。", "success");
+    if (failed) {
+      toast(
+        `已创建 ${created} 个推荐方向，${failed} 个未能创建（可能已存在），可稍后重试。`,
+        created ? "info" : "error",
+      );
+    } else {
+      toast(`已一键创建 ${created} 个推荐方向，可继续改名或创建方向版本。`, "success");
+    }
     return true;
   }
   if (action === "resume-library-direction-edit") {
@@ -352,13 +437,13 @@ export async function resumeLibraryAction(button, action) {
     if (syncState && syncState !== "current") {
       toast(text(result.variant.sync_error) || "同步完成，但需要确认后才能更新。", "info");
     } else {
-      toast(result.changed ? "定向版本已生成新内容版本。" : "已是最新同步结果。", "success");
+      toast(result.changed ? "方向版本已生成新内容版本。" : "已是最新同步结果。", "success");
     }
     return true;
   }
   if (action === "resume-library-variant-archive") {
     await api(`/api/resume-variants/${encodeURIComponent(id)}`, { method: "DELETE" });
-    toast("定向版本已归档，来源主简历与历史仍保留。", "success");
+    toast("方向版本已归档，来源主简历与历史仍保留。", "success");
     return true;
   }
   if (action === "resume-library-variant-detach") {
@@ -379,25 +464,12 @@ export async function resumeLibrarySourceChanged(select) {
   const form = select.closest("form");
   const sourceId = text(select.value);
   if (!form) return;
-  const selects = Array.from(
-    form.querySelectorAll("[data-resume-library-project]"),
-  );
-  const currentSelections = selects.map((projectSelect) => {
-    const selected = projectSelect.options[projectSelect.selectedIndex];
-    return {
-      value: text(projectSelect.value),
-      label: selected ? text(selected.textContent) : "",
-    };
-  });
+  const currentKeys = selectedProjectKeys(form);
+  const container = form.querySelector("[data-resume-library-project-options]");
+  const hint = form.querySelector("[data-resume-library-projects-empty]");
+  if (!container) return;
   if (!sourceId) {
-    selects.forEach((projectSelect) => {
-      projectSelect.innerHTML = optionsHtml(
-        [],
-        "",
-        "不指定（继承全部项目）",
-      );
-    });
-    const hint = form.querySelector("[data-resume-library-projects-empty]");
+    container.innerHTML = projectPickerHtml([], []);
     if (hint) {
       hint.hidden = false;
       hint.textContent = "请选择来源主简历后查看可继承的项目。";
@@ -412,46 +484,18 @@ export async function resumeLibrarySourceChanged(select) {
     projects = [];
     failed = true;
   }
-  const knownKeys = new Set(
-    projects.map((project) => text(project.project_key)),
+  const knownKeys = new Set(projects.map((project) => text(project.project_key)));
+  const missing = currentKeys
+    .filter((key) => !knownKeys.has(key))
+    .map((key) => ({
+      project_key: key,
+      title: "当前来源中不存在，请重新选择",
+      section: "",
+    }));
+  container.innerHTML = projectPickerHtml(
+    [...missing, ...projects],
+    currentKeys,
   );
-  const missing = new Map();
-  currentSelections.forEach((selection) => {
-    if (
-      selection.value &&
-      !knownKeys.has(selection.value) &&
-      !missing.has(selection.value)
-    ) {
-      missing.set(selection.value, selection.label || selection.value);
-    }
-  });
-  const missingOptions = Array.from(missing, ([key, label]) => ({
-    project_key: key,
-    label: `${label.replace(
-      "（当前来源中不存在，请重新选择）",
-      "",
-    )}（当前来源中不存在，请重新选择）`,
-  }));
-  const projectOptions = [
-    ...missingOptions,
-    ...projects.map((project) => ({
-      project_key: project.project_key,
-      label: `${text(project.title) || "未命名项目"} · ${
-        text(project.section) || "项目"
-      }`,
-    })),
-  ];
-  selects.forEach((projectSelect, index) => {
-    projectSelect.innerHTML = optionsHtml(
-      projectOptions.map((project) => ({
-        value: project.project_key,
-        label: project.label,
-      })),
-      currentSelections[index].value,
-      "不指定（继承全部项目）",
-    );
-  });
-  const hint = form.querySelector("[data-resume-library-projects-empty]");
   if (hint) {
     hint.hidden = projects.length > 0;
     hint.textContent = failed
@@ -460,6 +504,37 @@ export async function resumeLibrarySourceChanged(select) {
         ? ""
         : "该主简历未解析到项目章节，将整份继承原文。";
   }
+}
+
+function selectedProjectKeys(form) {
+  const rows = Array.from(
+    form.querySelectorAll("[data-resume-library-project-row]"),
+  );
+  return rows
+    .map((row, index) => {
+      const checkbox = row.querySelector("[data-resume-library-project]");
+      const orderInput = row.querySelector("[data-resume-library-project-order]");
+      if (!checkbox || !checkbox.checked) return null;
+      return {
+        key: text(checkbox.value),
+        order: Number(orderInput && orderInput.value) || 0,
+        index,
+      };
+    })
+    .filter((item) => item && item.key)
+    .sort((left, right) => (left.order || 9999) - (right.order || 9999) || left.index - right.index)
+    .map((item) => item.key);
+}
+
+function selectedStrategyPresets(form) {
+  const presets = {};
+  STRATEGY_PRESETS.forEach((preset) => {
+    const input = form.querySelector(
+      `[data-resume-library-preset="${preset.key}"]`,
+    );
+    presets[preset.key] = Boolean(input && input.checked);
+  });
+  return presets;
 }
 
 export async function submitResumeLibraryDirection(data) {
@@ -498,12 +573,7 @@ export async function submitResumeLibraryVariant(form, data) {
   if (variantId && originalSource && !sourceId) {
     throw new Error("如需解除来源绑定，请使用「解除来源」");
   }
-  const projectSelects = Array.from(
-    form.querySelectorAll('[data-resume-library-project]'),
-  );
-  const keys = projectSelects
-    .map((select) => text(select.value))
-    .filter(Boolean);
+  const keys = selectedProjectKeys(form);
   if (new Set(keys).size !== keys.length) {
     throw new Error("同一个项目不能在顺序中出现两次");
   }
@@ -542,6 +612,10 @@ export async function submitResumeLibraryVariant(form, data) {
     .map((name) => text(data[name]))
     .filter(Boolean)
     .map((textValue) => ({ text: textValue }));
+  const strategyPresets = selectedStrategyPresets(form);
+  if (strategyPresets.max_three_projects && keys.length > 3) {
+    throw new Error("已开启「每版最多 3 个项目」，请减少项目或关闭该预设");
+  }
   const syncMode = text(data.sync_mode) || "auto";
   if (variantId) {
     if (sourceId !== originalSource) {
@@ -557,6 +631,7 @@ export async function submitResumeLibraryVariant(form, data) {
       direction_id: directionId,
       name,
       project_rules: projectRules,
+      strategy_presets: strategyPresets,
       sync_mode: syncMode,
     };
     if (selectionChanged) {
@@ -577,7 +652,7 @@ export async function submitResumeLibraryVariant(form, data) {
         "info",
       );
     } else {
-      toast("定向版本配置已保存并同步。", "success");
+      toast("方向版本配置已保存并同步。", "success");
     }
   } else {
     const created = await api("/api/resume-variants", {
@@ -588,13 +663,14 @@ export async function submitResumeLibraryVariant(form, data) {
         name,
         selected_projects: selectedProjects,
         project_rules: projectRules,
+        strategy_presets: strategyPresets,
         sync_mode: syncMode,
       }),
     });
     if (created && created.warning === "projects_unparsed") {
-      toast("定向版本已创建；未解析到项目章节，已整份继承来源。", "info");
+      toast("方向版本已创建；未解析到项目章节，已整份继承来源。", "info");
     } else {
-      toast("定向版本已创建。", "success");
+      toast("方向版本已创建。", "success");
     }
   }
   closeModal();

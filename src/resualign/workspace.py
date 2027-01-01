@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS resume_variants (
     source_resume_id TEXT,
     selected_projects_json TEXT NOT NULL DEFAULT '[]',
     project_rules_json TEXT NOT NULL DEFAULT '[]',
+    strategy_presets_json TEXT NOT NULL DEFAULT '{}',
     sync_mode TEXT NOT NULL DEFAULT 'auto',
     source_version INTEGER,
     source_sha256 TEXT,
@@ -327,6 +328,14 @@ class UserStore(_SqliteStore):
         )
 
 
+STRATEGY_PRESET_KEYS = (
+    "max_three_projects",
+    "dual_three_project",
+    "reorder_keeps_content",
+    "order_is_narrative",
+)
+
+
 class MasterResumeStore(_SqliteStore):
     """Per-tenant master resume storage with immutable version history."""
 
@@ -386,6 +395,13 @@ class MasterResumeStore(_SqliteStore):
             "WHERE archived_at IS NULL; "
             "CREATE INDEX IF NOT EXISTS idx_resume_variants_source "
             "ON resume_variants(tenant_id, source_resume_id)",
+        ),
+        # 6 (RA-GENERIC-1): per-variant job-search strategy presets. Old rows
+        # keep the DEFAULT '{}' and read as all-presets-on; no backfill UPDATE.
+        (
+            6,
+            "ALTER TABLE resume_variants "
+            "ADD COLUMN strategy_presets_json TEXT NOT NULL DEFAULT '{}'",
         ),
     )
 
@@ -483,11 +499,19 @@ class MasterResumeStore(_SqliteStore):
                     if variant_row is not None
                     else None
                 )
+                if variant is None:
+                    source_used = conn.execute(
+                        "SELECT 1 FROM resume_variants "
+                        "WHERE tenant_id = ? AND source_resume_id = ? "
+                        "AND archived_at IS NULL",
+                        (tenant_id, resume_id),
+                    ).fetchone()
                 return {
                     "resume_id": row["resume_id"],
                     "title": row["title"],
                     "kind": "variant" if variant else "master",
                     "variant": variant,
+                    "unclassified": variant is None and source_used is None,
                     "current_version": row["current_version"],
                     "content": current["content"] if current else "",
                     "created_at": row["created_at"],
@@ -547,6 +571,12 @@ class MasterResumeStore(_SqliteStore):
                     )
                     for variant_row in variant_rows
                 }
+                active_sources = {
+                    variant_row["source_resume_id"]
+                    for variant_row in variant_rows
+                    if variant_row["source_resume_id"]
+                    and variant_row["archived_at"] is None
+                }
                 result = []
                 for row in rows:
                     variant = variants.get(row["resume_id"])
@@ -569,6 +599,10 @@ class MasterResumeStore(_SqliteStore):
                             "title": row["title"],
                             "kind": "variant" if variant else "master",
                             "variant": variant,
+                            "unclassified": (
+                                variant is None
+                                and row["resume_id"] not in active_sources
+                            ),
                             "current_version": row["current_version"],
                             "content": (
                                 version_row["content"] if version_row else ""
@@ -609,7 +643,7 @@ class MasterResumeStore(_SqliteStore):
                 if variant is not None:
                     raise ResumeLibraryError(
                         "variant_content_read_only",
-                        "定向版本正文由来源主简历同步生成，不可直接编辑",
+                        "方向版本正文由来源主简历同步生成，不可直接编辑",
                         status_code=409,
                     )
                 row = conn.execute(
@@ -677,7 +711,7 @@ class MasterResumeStore(_SqliteStore):
                 if variant is not None:
                     raise ResumeLibraryError(
                         "variant_content_read_only",
-                        "定向版本正文由来源主简历同步生成，不可直接回滚",
+                        "方向版本正文由来源主简历同步生成，不可直接回滚",
                         status_code=409,
                     )
                 exists = conn.execute(
@@ -979,6 +1013,13 @@ class MasterResumeStore(_SqliteStore):
                 return []
             return value if isinstance(value, list) else []
 
+        def json_object(column: str) -> dict[str, Any]:
+            try:
+                value = json.loads(row[column] or "{}")
+            except (TypeError, ValueError):
+                return {}
+            return value if isinstance(value, dict) else {}
+
         source_id = row["source_resume_id"]
         source_present = bool(source_id and row["source_title"] is not None)
         source = (
@@ -995,6 +1036,15 @@ class MasterResumeStore(_SqliteStore):
         if source_id and not source_present:
             sync_state = "source_missing"
             sync_error = "来源主简历已不存在"
+        raw_presets = json_object("strategy_presets_json")
+        strategy_presets = {
+            key: (
+                raw_presets[key]
+                if isinstance(raw_presets.get(key), bool)
+                else True
+            )
+            for key in STRATEGY_PRESET_KEYS
+        }
         return {
             "variant_id": row["resume_id"],
             "resume_id": row["resume_id"],
@@ -1008,6 +1058,7 @@ class MasterResumeStore(_SqliteStore):
             "source": source,
             "selected_projects": json_list("selected_projects_json"),
             "project_rules": json_list("project_rules_json"),
+            "strategy_presets": strategy_presets,
             "sync_mode": row["sync_mode"],
             "source_version": row["source_version"],
             "source_sha256": row["source_sha256"],
@@ -1294,6 +1345,7 @@ class MasterResumeStore(_SqliteStore):
         content: str,
         selected_projects: list[Any],
         project_rules: list[Any],
+        strategy_presets: dict[str, Any] | None = None,
         sync_mode: str,
         source_version: int,
         source_sha256: str,
@@ -1373,11 +1425,12 @@ class MasterResumeStore(_SqliteStore):
                 conn.execute(
                     "INSERT INTO resume_variants ("
                     "resume_id, tenant_id, direction_id, source_resume_id, "
-                    "selected_projects_json, project_rules_json, sync_mode, "
-                    "source_version, source_sha256, last_synced_at, "
-                    "sync_state, sync_error, created_at, updated_at, "
-                    "archived_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    "selected_projects_json, project_rules_json, "
+                    "strategy_presets_json, sync_mode, source_version, "
+                    "source_sha256, last_synced_at, sync_state, sync_error, "
+                    "created_at, updated_at, archived_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "NULL)",
                     (
                         variant_id,
                         tenant_id,
@@ -1385,6 +1438,9 @@ class MasterResumeStore(_SqliteStore):
                         source_resume_id,
                         json.dumps(selected_projects, ensure_ascii=False),
                         json.dumps(project_rules, ensure_ascii=False),
+                        json.dumps(
+                            strategy_presets or {}, ensure_ascii=False
+                        ),
                         sync_mode,
                         source_version,
                         source_sha256,
@@ -1481,6 +1537,13 @@ class MasterResumeStore(_SqliteStore):
                     sets.append("project_rules_json = ?")
                     values.append(
                         json.dumps(changes["project_rules"], ensure_ascii=False)
+                    )
+                if changes.get("strategy_presets") is not None:
+                    sets.append("strategy_presets_json = ?")
+                    values.append(
+                        json.dumps(
+                            changes["strategy_presets"], ensure_ascii=False
+                        )
                     )
                 if sync_mode is not None:
                     sets.append("sync_mode = ?")

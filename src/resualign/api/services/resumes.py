@@ -15,6 +15,7 @@ from ...resume_optimize import (
     _SECTION_HEADING_LINE_RE,
     extract_project_modules,
 )
+from ...strategy import _DIRECTION_TERMS
 from ...workspace import ResumeLibraryError
 
 logger = logging.getLogger(__name__)
@@ -280,10 +281,12 @@ def inspect_resume_projects(content: str) -> dict[str, Any]:
 
 def _normalize_project_selection(
     selected_projects: list[Any] | None,
+    *,
+    max_projects: int | None = 3,
 ) -> list[dict[str, str]]:
     if selected_projects is None:
         return []
-    if len(selected_projects) > 3:
+    if max_projects is not None and len(selected_projects) > max_projects:
         raise ResumeLibraryError(
             "invalid_project_selection",
             "At most three projects may be selected",
@@ -355,6 +358,103 @@ def _normalize_project_rules(
             }
         )
     return result
+
+
+def _normalize_strategy_presets(
+    strategy_presets: dict[str, Any] | None,
+) -> dict[str, bool]:
+    """Keep only the four known preset keys; every value must be a boolean.
+
+    Missing keys are intentionally dropped here and default to enabled on
+    read (the store projection fills them with ``True``).
+    """
+    if strategy_presets is None:
+        return {}
+    if not isinstance(strategy_presets, dict):
+        raise ResumeLibraryError(
+            "invalid_strategy_presets",
+            "Strategy presets must be an object",
+            status_code=422,
+        )
+    known = {
+        "max_three_projects",
+        "dual_three_project",
+        "reorder_keeps_content",
+        "order_is_narrative",
+    }
+    normalized: dict[str, bool] = {}
+    for key, value in strategy_presets.items():
+        if key not in known:
+            continue
+        if not isinstance(value, bool):
+            raise ResumeLibraryError(
+                "invalid_strategy_presets",
+                f"Strategy preset {key} must be a boolean",
+                status_code=422,
+            )
+        normalized[key] = value
+    return normalized
+
+
+_STRATEGY_PRESET_DEFAULTS: dict[str, bool] = {
+    "max_three_projects": True,
+    "dual_three_project": True,
+    "reorder_keeps_content": True,
+    "order_is_narrative": True,
+}
+
+
+def _effective_strategy_presets(
+    presets: dict[str, Any] | None,
+) -> dict[str, bool]:
+    effective = dict(_STRATEGY_PRESET_DEFAULTS)
+    if isinstance(presets, dict):
+        for key in effective:
+            value = presets.get(key)
+            if isinstance(value, bool):
+                effective[key] = value
+    return effective
+
+
+def _enforce_strategy_preset_selection(
+    selection: list[dict[str, Any]],
+    presets: dict[str, Any] | None,
+) -> None:
+    """Apply the per-variant strategy presets to a project selection.
+
+    ``max_three_projects`` caps the total number of selected projects.
+    ``dual_three_project`` governs selections that span more than one project
+    section: at most two sections, at most three projects from each. A
+    single-section selection stays under ``max_three_projects`` only.
+    """
+    effective = _effective_strategy_presets(presets)
+    total = len(selection)
+    if effective["max_three_projects"] and total > 3:
+        raise ResumeLibraryError(
+            "invalid_project_selection",
+            "At most three projects may be selected",
+            status_code=422,
+        )
+    if not effective["dual_three_project"]:
+        return
+    section_counts: dict[str, int] = {}
+    for item in selection:
+        section = str(item.get("section") or "").strip()
+        section_counts[section] = section_counts.get(section, 0) + 1
+    if len(section_counts) <= 1:
+        return
+    if len(section_counts) > 2:
+        raise ResumeLibraryError(
+            "invalid_project_selection",
+            "At most two project sections may be selected under the dual three-project strategy",
+            status_code=422,
+        )
+    if any(count > 3 for count in section_counts.values()):
+        raise ResumeLibraryError(
+            "invalid_project_selection",
+            "At most three projects per section may be selected under the dual three-project strategy",
+            status_code=422,
+        )
 
 
 def _validate_sync_mode(value: Any) -> str:
@@ -440,6 +540,7 @@ def _locate_entry_spans(
 def _render_project_selection(
     content: str,
     selection: list[dict[str, str]],
+    presets: dict[str, Any] | None = None,
 ) -> tuple[str | None, list[str], str | None]:
     """Render selected projects by moving exact source entries only.
 
@@ -450,6 +551,7 @@ def _render_project_selection(
     entry stay untouched so unrelated experience sections are never silently
     deleted. Empty selection inherits the whole source verbatim.
     """
+    effective = _effective_strategy_presets(presets)
     records = _project_records(content)
     if not records:
         if selection:
@@ -467,6 +569,9 @@ def _render_project_selection(
     ]
     if missing:
         return None, missing, None
+
+    if not effective["reorder_keeps_content"]:
+        return content, [], None
 
     lines = content.splitlines(keepends=True)
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -518,9 +623,18 @@ def _render_project_selection(
             if not piece.endswith(("\n", "\r")):
                 piece += newline
             pieces[module["project_key"]] = piece
-        ordered = [
-            pieces[key] for key in selection_keys if key in pieces
-        ]
+        if effective["order_is_narrative"]:
+            ordered = [
+                pieces[key] for key in selection_keys if key in pieces
+            ]
+        else:
+            selected_keys = set(selection_keys)
+            ordered = [
+                pieces[module["project_key"]]
+                for module in section_modules
+                if module["project_key"] in pieces
+                and module["project_key"] in selected_keys
+            ]
         body = ""
         for piece in ordered:
             if body:
@@ -578,6 +692,49 @@ def list_resume_directions(
             tenant_id, include_archived=include_archived
         )
     }
+
+
+def match_resume_directions(
+    tenant_id: str, content: str
+) -> dict[str, Any]:
+    """Deterministic direction pre-selection for the import confirmation.
+
+    The match is a pre-selection only: it returns the tenant's active
+    directions whose known keywords appear in the resume, each with the
+    matched terms as the visible reason. The user can change or skip every
+    candidate; no direction is created or assigned here.
+    """
+    directions = context._resumes.list_resume_directions(tenant_id)
+    norm = re.sub(r"\s+", "", (content or "")).lower()
+    candidates: list[dict[str, Any]] = []
+    for direction in directions:
+        name = str(direction.get("name") or "").strip()
+        terms = list(_DIRECTION_TERMS.get(name, ()))
+        if not terms:
+            words = [
+                word
+                for word in re.split(r"[·/、\s]+", name)
+                if len(word) >= 2
+            ]
+            terms = words
+        matched = [
+            term
+            for term in terms
+            if term and term.replace(" ", "").lower() in norm
+        ]
+        if matched:
+            candidates.append(
+                {
+                    "direction_id": direction["direction_id"],
+                    "name": name,
+                    "matched": matched[:8],
+                    "reason": f"命中关键词：{'、'.join(matched[:8])}",
+                }
+            )
+    candidates.sort(
+        key=lambda item: len(item["matched"]), reverse=True
+    )
+    return {"candidates": candidates}
 
 
 def create_resume_direction(
@@ -666,6 +823,7 @@ def create_resume_variant(
     name: str | None,
     selected_projects: list[Any] | None,
     project_rules: list[Any] | None,
+    strategy_presets: dict[str, Any] | None,
     sync_mode: str | None,
 ) -> dict[str, Any]:
     if not str(source_resume_id or "").strip():
@@ -676,8 +834,14 @@ def create_resume_variant(
         )
     direction = _direction_or_error(tenant_id, direction_id)
     source = _canonical_source_or_error(tenant_id, source_resume_id)
-    selection = _normalize_project_selection(selected_projects)
     rules = _normalize_project_rules(project_rules)
+    presets = _normalize_strategy_presets(strategy_presets)
+    selection = _normalize_project_selection(
+        selected_projects,
+        max_projects=(
+            3 if presets.get("max_three_projects", True) else None
+        ),
+    )
     mode = _validate_sync_mode(sync_mode)
     source_content = source.get("content") or ""
     if not source_content.strip():
@@ -710,8 +874,9 @@ def create_resume_variant(
             }
             for item in selection
         ]
+    _enforce_strategy_preset_selection(selection, presets)
     rendered, _, warning = _render_project_selection(
-        source_content, selection
+        source_content, selection, _effective_strategy_presets(presets)
     )
     if rendered is None:
         raise ResumeLibraryError(
@@ -736,6 +901,7 @@ def create_resume_variant(
         content=rendered,
         selected_projects=selection,
         project_rules=rules,
+        strategy_presets=presets,
         sync_mode=mode,
         source_version=source["current_version"],
         source_sha256=_resume_sha256(source_content),
@@ -768,8 +934,20 @@ def update_resume_variant_config(
     if changes.get("name") is not None:
         normalized["name"] = str(changes["name"])
     if "selected_projects" in changes and changes["selected_projects"] is not None:
+        effective_presets = dict(
+            variant.get("strategy_presets") or {}
+        )
+        if "strategy_presets" in changes:
+            effective_presets.update(
+                _normalize_strategy_presets(changes["strategy_presets"])
+            )
         selection = _normalize_project_selection(
-            changes["selected_projects"]
+            changes["selected_projects"],
+            max_projects=(
+                3
+                if effective_presets.get("max_three_projects", True)
+                else None
+            ),
         )
         source_id = variant.get("source_resume_id") or ""
         source = (
@@ -822,6 +1000,27 @@ def update_resume_variant_config(
         normalized["project_rules"] = _normalize_project_rules(
             changes["project_rules"]
         )
+    if "strategy_presets" in changes:
+        normalized["strategy_presets"] = {
+            **(variant.get("strategy_presets") or {}),
+            **_normalize_strategy_presets(changes["strategy_presets"]),
+        }
+    effective_presets = _effective_strategy_presets(
+        {
+            **(variant.get("strategy_presets") or {}),
+            **(
+                _normalize_strategy_presets(changes["strategy_presets"])
+                if "strategy_presets" in changes
+                else {}
+            ),
+        }
+    )
+    candidate_selection = (
+        normalized["selected_projects"]
+        if "selected_projects" in normalized
+        else list(variant.get("selected_projects") or [])
+    )
+    _enforce_strategy_preset_selection(candidate_selection, effective_presets)
     if changes.get("sync_mode") is not None:
         normalized["sync_mode"] = _validate_sync_mode(
             changes["sync_mode"]
@@ -843,17 +1042,26 @@ def update_resume_variant_config(
             for item in (updated.get("selected_projects") or [])
         ]
         selection_changed = previous_keys != current_keys
+        presets_changed = "strategy_presets" in normalized
         if updated.get("sync_mode") == "auto" and (
             normalized.get("selected_projects") is not None
             or normalized.get("sync_mode") == "auto"
+            or presets_changed
         ):
             return sync_resume_variant(tenant_id, variant_id)["variant"]
-        if selection_changed and updated.get("sync_state") != "source_missing":
+        if (
+            (selection_changed or presets_changed)
+            and updated.get("sync_state") != "source_missing"
+        ):
             stale = context._resumes.set_variant_sync_state(
                 tenant_id,
                 variant_id,
                 "stale",
-                "项目选择已变更，等待同步",
+                (
+                    "项目选择已变更，等待同步"
+                    if selection_changed
+                    else "策略预设已变更，等待同步"
+                ),
             )
             if stale is not None:
                 return stale
@@ -888,10 +1096,20 @@ def sync_resume_variant(
         )
         return {"variant": updated, "changed": False, "warning": None}
     source_content = source.get("content") or ""
+    presets = _effective_strategy_presets(variant.get("strategy_presets"))
+    selection = list(variant.get("selected_projects") or [])
+    try:
+        _enforce_strategy_preset_selection(selection, presets)
+    except ResumeLibraryError as exc:
+        updated = context._resumes.set_variant_sync_state(
+            tenant_id, variant_id, "needs_review", exc.reason
+        )
+        return {"variant": updated, "changed": False, "warning": None}
     try:
         rendered, missing, warning = _render_project_selection(
             source_content,
-            list(variant.get("selected_projects") or []),
+            selection,
+            presets,
         )
     except Exception as exc:
         logger.exception(

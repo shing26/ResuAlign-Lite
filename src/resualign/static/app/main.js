@@ -1682,7 +1682,7 @@ async function toggleDraftVersions() {
   const jobId = currentDraftJobId();
   if (!jobId) return;
   box.hidden = false;
-  box.innerHTML = '<p class="small muted">正在加载版本历史…</p>';
+    box.innerHTML = '<p class="small muted">正在加载修订历史…</p>';
   try {
     const payload = await api(
       "/api/jobs/" + encodeURIComponent(jobId) + "/final-draft/versions",
@@ -1690,7 +1690,7 @@ async function toggleDraftVersions() {
     box.innerHTML = draftVersionsHtml(payload);
   } catch (error) {
     console.error("draft versions failed:", error);
-    box.innerHTML = '<p class="small muted">版本历史加载失败。</p>';
+    box.innerHTML = '<p class="small muted">修订历史加载失败。</p>';
   }
 }
 
@@ -1943,6 +1943,16 @@ const actions = {
     const input = $("#resume-upload-input");
     if (input) input.click();
   },
+    "resume-import-skip": () => {
+      const form = $('[data-form="resume-import-assign"]');
+      if (!form) return;
+      form.querySelectorAll("[data-import-direction]").forEach((checkbox) => {
+        checkbox.checked = false;
+      });
+      const newDirection = form.querySelector('[name="new_direction_name"]');
+      if (newDirection) newDirection.value = "";
+      form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    },
   "open-resume-archive": (button) => navigate("resume", button.dataset.id),
   "set-current-resume": (button) => {
     const resumeId = button.dataset.id;
@@ -3973,7 +3983,7 @@ const actions = {
     showModal(
       "更新到主简历",
       `<p>将当前定稿写入「${esc(baseResume ? baseResume.title : "主简历")}」的 v${nextVersion}。</p>
-       <p class="muted small">原版本保留在版本时间线中，可随时回滚；诊断缓存将失效（建议更新后重新诊断）。</p>
+      <p class="muted small">原版本保留在修订历史中，可随时回滚；诊断缓存将失效（建议更新后重新诊断）。</p>
        <div class="actions">
          <button class="btn btn-ghost" type="button" data-action="close-modal">取消</button>
          <button class="btn btn-primary" type="button" data-action="confirm-update-master">确认更新</button>
@@ -3993,7 +4003,7 @@ const actions = {
       method: "PATCH",
       body: JSON.stringify({ content: draft }),
     });
-    toast(`已更新主简历到 v${updated.current_version}，可在版本时间线回滚`, "success");
+    toast(`已更新主简历到 v${updated.current_version}，可在修订历史回滚`, "success");
     navigate("resume", resumeId);
   },
   "confirm-save-as": async () => {
@@ -4378,6 +4388,66 @@ async function handleForm(formName, data, form) {
     case "resume-library-variant":
       if (await submitResumeLibraryVariant(form, data)) render();
       break;
+    case "resume-import-assign": {
+      if (!pendingResumeImport) {
+        throw new Error("导入内容已失效，请重新上传");
+      }
+      const checked = Array.from(
+        form.querySelectorAll("[data-import-direction]:checked"),
+      ).map((checkbox) => checkbox.value);
+      let directionIds = Array.from(new Set(checked));
+      const newName = String(data.new_direction_name || "").trim();
+      if (newName) {
+        const existing = await api("/api/resume-directions");
+        const match = (existing.directions || []).find(
+          (item) =>
+            String(item.name || "").trim().toLowerCase() ===
+            newName.toLowerCase(),
+        );
+        if (match) {
+          directionIds = Array.from(new Set([...directionIds, match.direction_id]));
+        } else {
+          const created = await api("/api/resume-directions", {
+            method: "POST",
+            body: JSON.stringify({ name: newName, description: "" }),
+          });
+          directionIds = [...directionIds, created.direction_id];
+        }
+      }
+      const master = await api("/api/master-resumes", {
+        method: "POST",
+        body: JSON.stringify({
+          title: pendingResumeImport.title,
+          content: pendingResumeImport.content,
+        }),
+      });
+      let failed = 0;
+      for (const directionId of directionIds) {
+        try {
+          await api("/api/resume-variants", {
+            method: "POST",
+            body: JSON.stringify({
+              direction_id: directionId,
+              source_resume_id: master.resume_id,
+              sync_mode: "auto",
+            }),
+          });
+        } catch {
+          failed += 1;
+        }
+      }
+      pendingResumeImport = null;
+      closeModal();
+      if (!directionIds.length) {
+        toast("已保存为未分类简历", "success");
+      } else if (failed) {
+        toast(`已保存；${directionIds.length - failed} 个方向归属成功，${failed} 个需稍后补配`, "info");
+      } else {
+        toast(`已保存并归属到 ${directionIds.length} 个方向版本`, "success");
+      }
+      render();
+      break;
+    }
     case "resume-create":
       await api("/api/master-resumes", {
         method: "POST",
@@ -5229,6 +5299,70 @@ setCanvasRenderHook((app) => {
   }
 });
 
+let pendingResumeImport = null;
+
+function importDirectionRowsHtml(directions, reasons) {
+  const rows = (Array.isArray(directions) ? directions : []).map((direction) => {
+    const reason = reasons.get(direction.direction_id) || "";
+    return `<label class="row" data-import-direction-row>
+      <input type="checkbox" data-import-direction value="${esc(direction.direction_id)}"${reason ? " checked" : ""}>
+      <span>${esc(direction.name)}</span>
+      ${reason ? `<span class="small muted" data-import-match-reason>${esc(reason)}</span>` : ""}
+    </label>`;
+  }).join("");
+  return rows || '<p class="small muted">还没有方向。可填写下方新方向名称，或直接跳过归属。</p>';
+}
+
+async function openImportAssignmentModal(parsed, fileName) {
+  const title = parsed.title || fileName;
+  const content = parsed.content || "";
+  pendingResumeImport = { title, content };
+  let directions = [];
+  let reasons = new Map();
+  try {
+    const [directionPayload, matchPayload] = await Promise.all([
+      api("/api/resume-directions"),
+      api("/api/resume-directions/match", {
+        method: "POST",
+        body: JSON.stringify({ content }),
+      }),
+    ]);
+    directions = Array.isArray(directionPayload.directions)
+      ? directionPayload.directions
+      : [];
+    reasons = new Map(
+      (Array.isArray(matchPayload.candidates) ? matchPayload.candidates : [])
+        .map((item) => [item.direction_id, item.reason || ""]),
+    );
+  } catch {
+    try {
+      const directionPayload = await api("/api/resume-directions");
+      directions = Array.isArray(directionPayload.directions)
+        ? directionPayload.directions
+        : [];
+    } catch {
+      directions = [];
+    }
+  }
+  showModal(
+    "确认导入归属",
+    `<form data-form="resume-import-assign">
+      <p class="small muted">已按简历内容预选方向并附上匹配理由；可随时修改。未勾选任何方向即跳过，稍后显示为「未分类」。</p>
+      <div class="field"><label>选择方向（可多选）</label>
+        <div data-import-direction-options>${importDirectionRowsHtml(directions, reasons)}</div>
+      </div>
+      <div class="field"><label>新建方向（可选）</label>
+        <input type="text" name="new_direction_name" maxlength="80" placeholder="输入后保存时会创建并归属">
+      </div>
+      <div class="actions">
+        <button class="btn btn-ghost" type="button" data-action="close-modal">取消</button>
+        <button class="btn btn-outline" type="button" data-action="resume-import-skip">跳过归属</button>
+        <button class="btn btn-primary" type="submit">保存并确认归属</button>
+      </div>
+    </form>`,
+  );
+}
+
 async function boot() {
   initTheme();
   mountShellIcons();
@@ -5254,12 +5388,8 @@ async function boot() {
         method: "POST",
         body: formData,
       });
-      /* v2.0: 上传解析成功后打开新建模态框并预填标题/内容。 */
-      openResumeCreator({
-        title: parsed.title || file.name,
-        content: parsed.content || "",
-      });
-      toast(`已解析 ${file.name}，请确认后保存`, "success");
+      await openImportAssignmentModal(parsed, file.name);
+      toast(`已解析 ${file.name}，请确认方向归属`, "success");
     } catch (error) {
       toast(error.message, "error");
     }
